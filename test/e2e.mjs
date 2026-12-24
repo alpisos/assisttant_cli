@@ -1,4 +1,4 @@
-// Drives the real app against the mock Claude server. Run with: npm run test:e2e
+// Drives the real app against a fake Claude Code (test/fake-claude.mjs). Run with: npm run test:e2e
 // Set ASSISTTTANT_SHOTS to a folder to keep screenshots.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -6,7 +6,6 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { app, BrowserWindow } from 'electron';
-import { mockClaude } from './mock-claude.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'assistttant-e2e-'));
 const lib = path.join(dir, 'library');
@@ -26,25 +25,29 @@ const site = http.createServer((_q, r) => {
 await new Promise((ok) => site.listen(0, '127.0.0.1', () => ok()));
 const siteUrl = `http://127.0.0.1:${/** @type {any} */ (site.address()).port}/`;
 
-const use = (id, name, input) => ({ type: 'tool_use', id, name, input });
-const turn = (...content) => ({ content, stop_reason: 'tool_use', delay: 5 });
-const lastResults = (body) => body.messages.at(-1).content.filter((b) => b.type === 'tool_result');
-const seen = {};
-const mock = await mockClaude([
-  turn({ type: 'thinking', thinking: 'I will plan the trip note, then check the clock.' },
-    use('p1', 'update_plan', { steps: [{ text: 'Write the trip note', status: 'doing' }, { text: 'Check the clock', status: 'todo' }, { text: 'Ask about the hotel', status: 'todo' }] }),
-    use('w1', 'write_file', { path: 'Trips/Izmir.md', content: '# Izmir weekend\n\n| Day | Plan |\n|---|---|\n| Sat | Kemeralti |\n\n<img src=x onerror="document.title=\'pwned\'">\n' }),
-    use('r1', 'run_command', { command: 'echo "it is time"', purpose: 'Check the clock' })),
-  turn(use('p2', 'update_plan', { steps: [{ text: 'Write the trip note', status: 'done' }, { text: 'Check the clock', status: 'done' }, { text: 'Ask about the hotel', status: 'doing' }] }),
-    use('q1', 'ask_user', { question: 'Which kind of hotel do you want?', options: ['Near the sea', 'Old town'] })),
-  (body) => { seen.answer = lastResults(body)[1].content; return turn(use('b1', 'browser_open', { url: siteUrl })); },
-  (body) => { seen.page = lastResults(body)[0].content; return turn(use('b2', 'browser_type', { ref: 1, text: 'x' }), use('b3', 'browser_type', { ref: 0, text: 'Ada' })); },
-  (body) => { seen.typed = lastResults(body); return turn(use('b4', 'browser_click', { ref: 2, purpose: 'Greet' })); },
-  (body) => { seen.clicked = lastResults(body)[0].content; return turn(use('b5', 'browser_screenshot', {})); },
-  (body) => { seen.shot = lastResults(body)[0]; return { content: [{ type: 'text', text: 'Your trip note is in **Trips/Izmir.md**.\n\nI also opened the test form and checked `the clock`. <script>document.title="pwned"</script>' }], stop_reason: 'end_turn', delay: 5 }; },
-]);
+const script = path.join(dir, 'script.json');
+const log = path.join(dir, 'claude-log.jsonl');
+fs.writeFileSync(script, JSON.stringify([[
+  { tool: 'update_plan', input: { steps: [{ text: 'Write the trip note', status: 'doing' }, { text: 'Check the clock', status: 'todo' }, { text: 'Ask about the hotel', status: 'todo' }] } },
+  { tool: 'write_file', input: { path: 'Trips/Izmir.md', content: '# Izmir weekend\n\n| Day | Plan |\n|---|---|\n| Sat | Kemeralti |\n\n<img src=x onerror="document.title=\'pwned\'">\n' } },
+  { tool: 'run_command', input: { command: 'echo "it is time"', purpose: 'Check the clock' } },
+  { tool: 'update_plan', input: { steps: [{ text: 'Write the trip note', status: 'done' }, { text: 'Check the clock', status: 'done' }, { text: 'Ask about the hotel', status: 'doing' }] } },
+  { tool: 'ask_user', input: { question: 'Which kind of hotel do you want?', options: ['Near the sea', 'Old town'] } },
+  { tool: 'browser_open', input: { url: siteUrl } },
+  { tool: 'browser_type', input: { ref: 1, text: 'x' } },
+  { tool: 'browser_type', input: { ref: 0, text: 'Ada' } },
+  { tool: 'browser_click', input: { ref: 2, purpose: 'Greet' } },
+  { tool: 'browser_screenshot', input: {} },
+  { text: 'Your trip note is in **Trips/Izmir.md**.\n\nI also opened the test form and checked `the clock`. <script>document.title="pwned"</script>' },
+]]));
+const results = (name) => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+  .filter((e) => e.kind === 'mcp' && e.name === name).map((e) => e.result.content.map((c) => c.text ?? c).map((c) => (typeof c === 'string' ? c : c)));
+const textOf = (name, i = 0) => results(name)[i].filter((c) => typeof c === 'string').join('\n');
 
-Object.assign(process.env, { ASSISTTTANT_USER_DATA: path.join(dir, 'data'), ANTHROPIC_API_KEY: 'test-key', ANTHROPIC_BASE_URL: mock.url });
+Object.assign(process.env, {
+  ASSISTTTANT_USER_DATA: path.join(dir, 'data'), ASSISTTTANT_CLAUDE: path.join(import.meta.dirname, 'fake-claude.mjs'),
+  FAKE_CLAUDE_SCRIPT: script, FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_SESSIONS: path.join(dir, 'sessions.txt'),
+});
 const watchdog = setTimeout(() => { console.error('FAILED: timed out'); app.exit(1); }, 50_000);
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -105,12 +108,14 @@ try {
     await click('.prompt button', 'Allow');
   }
   await until("document.querySelector('#log').textContent.includes('Your trip note')", 'final reply');
-  assert.match(seen.answer, /Old town, with breakfast/);
-  assert.match(seen.page, /\[0\] field:text "Your name"/);
-  assert.match(seen.typed[0].content, /Password fields/);
-  assert.match(seen.clicked, /Hello Ada/);
-  assert.equal(seen.shot.content[0].type, 'image', JSON.stringify(seen.shot).slice(0, 300));
-  if (shots) fs.writeFileSync(path.join(shots, 'agent-view.png'), Buffer.from(seen.shot.content[0].source.data, 'base64'));
+  assert.match(textOf('ask_user'), /Old town, with breakfast/);
+  assert.match(textOf('browser_open'), /\[0\] field:text "Your name"/);
+  assert.match(textOf('browser_type'), /Password fields/);
+  assert.match(textOf('browser_click'), /Hello Ada/);
+  const picture = results('browser_screenshot')[0][0];
+  assert.equal(picture.type, 'image', JSON.stringify(picture).slice(0, 300));
+  if (shots) fs.writeFileSync(path.join(shots, 'agent-view.png'), Buffer.from(picture.data, 'base64'));
+  assert.match(await js("document.querySelector('#st-usage').textContent"), /plan 25% used/);
   assert.equal(await js("document.querySelector('#chat-title').textContent"), 'Plan a weekend in Izmir');
   await shot('4-web');
 
@@ -142,7 +147,8 @@ try {
   await js("document.dispatchEvent(new KeyboardEvent('keydown', { key: ',', ctrlKey: true, bubbles: true }))");
   await until("document.querySelector('.settings')", 'settings');
   assert.ok(!(await js("document.querySelector('.settings').textContent")).includes('[object'));
-  assert.equal(await js("document.querySelectorAll('.settings input[type=password]').length"), 3);
+  assert.equal(await js("document.querySelectorAll('.settings input[type=password]').length"), 2, 'no API key field, only the Google client');
+  assert.match(await js("document.querySelector('.settings').textContent"), /needs no API key/);
   await shot('9-settings');
 
   fs.writeFileSync(path.join(lib, 'Report.pdf'), await win.webContents.printToPDF({}));
@@ -155,13 +161,13 @@ try {
   await sleep(1500);
   await shot('11-pdf');
 
-  assert.equal(await js('document.title'), 'Assistttant', 'content from files and replies must not run');
+  assert.equal(await js('document.title'), 'Assisttant CLI', 'content from files and replies must not run');
   await assert.rejects(api('readText', '../data/settings.json'), /Not a library path/);
   await api('syncNow');
   assert.ok(fs.existsSync(path.join(shared, 'Trips/Izmir.md')), 'the note synced');
   assert.equal(fs.readdirSync(path.join(shared, '.assistttant/chats')).length, 1, 'the chat synced');
-  await api('settings', { anthropicKey: 'sk-test-secret' });
-  assert.ok(!fs.readFileSync(path.join(dir, 'data', 'secrets.json'), 'utf8').includes('sk-test'), 'keys are encrypted');
+  await api('settings', { googleClientSecret: 'gcs-test-secret' });
+  assert.ok(!fs.readFileSync(path.join(dir, 'data', 'secrets.json'), 'utf8').includes('gcs-test'), 'secrets are encrypted');
   assert.equal(await js("fetch('https://example.com').then(() => 'open', () => 'blocked')"), 'blocked', 'the interface cannot reach the internet itself');
   const unexpected = problems.filter((p) => !/example\.com|Fetch API/.test(p));
   console.log('PASSED', unexpected.length ? `with console messages:\n${unexpected.join('\n')}` : '');
@@ -172,7 +178,6 @@ try {
   console.error('FAILED', err, problems.join('\n'));
   app.exit(1);
 } finally {
-  mock.close();
   site.close();
 }
 });

@@ -3,9 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 export const DEFAULTS = {
-  libraryPath: path.join(os.homedir(), 'Assistttant'),
+  libraryPath: path.join(os.homedir(), 'Assisttant CLI'),
   deviceName: os.hostname(),
   model: 'claude-opus-5-6',
+  claudePath: '', // empty: find Claude Code automatically
   effort: 'medium',
   permissions: 'ask', // 'ask' | 'trust'
   syncMode: 'off', // 'off' | 'drive' | 'folder'

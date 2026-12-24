@@ -1,62 +1,63 @@
-# Assistttant
+# Assisttant CLI
 
-A personal desktop assistant for Windows and Fedora, powered by Claude.
+A personal desktop assistant for Windows and Fedora. It looks and works like Assistttant, but it runs on your Claude plan through Claude Code instead of an API key.
+
+## How it differs from Assistttant
+
+- **No API key.** Each task runs `claude -p` (Claude Code in print mode), signed in with your Claude account.
+- **Usage counts toward your plan's limits**, together with claude.ai and Claude Code. The bottom bar shows how much of the 5-hour limit is used. Hover over it to see the weekly limit.
+- **It's a separate app.** It has its own settings, its own data folder and its own default library (`~/Assisttant CLI`), so it can be installed next to Assistttant.
+- **For your own use only.** Anthropic doesn't allow third-party products to offer claude.ai sign-in. If you share this app with other people, use Assistttant with an API key instead.
 
 ## Install
 
-**Windows:** install Node.js, run `npm install` and `npm run dist:win` in this folder, then run `dist\Assistttant Setup 0.2.0.exe`. It is not code-signed, so SmartScreen may warn: choose More info, then Run anyway.
+1. Install [Claude Code](https://code.claude.com/docs/en/setup), then run `claude` in a terminal once and sign in with your Claude account.
+2. **Fedora:** in this folder, run
 
-**Fedora:** clone this repository, then in its folder:
+   ```bash
+   sudo dnf install nodejs npm rpm-build libxcrypt-compat
+   npm install
+   npm run dist:linux
+   sudo dnf install ./dist/assisttant-cli-*.rpm
+   ```
 
-```bash
-sudo dnf install nodejs npm rpm-build libxcrypt-compat
-npm install
-npm run dist:linux
-sudo dnf install ./dist/assistttant-desktop-*.rpm
-```
+   **Windows:** install Node.js, run `npm install` and `npm run dist:win`, then run `dist\Assisttant CLI Setup 0.2.0.exe`.
 
-The Linux package has to be built on Linux. `npm start` runs the app without installing it.
+`npm start` runs the app without installing it.
 
-## Set up
-
-1. **Claude:** open Settings (Ctrl+,) and add an API key from the [Claude Console](https://platform.claude.com/settings/keys). Usage is billed there, so set a monthly limit. An `ant auth login` sign-in or `ANTHROPIC_API_KEY` also works. `ant` CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
-2. **Google Drive (optional):** follow the steps in Settings to create your own Google client. Use the same client on every computer, because Google shows an app only the files that same client created.
-3. **Sync:** choose Google Drive or a shared folder on each computer.
-
-A short tour runs the first time you open the app. Press F1 for the setup checklist, example tasks and answers to common questions.
+Assisttant CLI finds `claude` on your PATH, in `~/.local/bin`, or in the other usual install folders. If yours is somewhere else, choose its location in Settings. **Test** in Settings shows which account Claude Code is signed in with.
 
 ## How it works
 
-- **Work** shows each step, with undo for file changes. **Files** is the library. **Web** is a browser that you and Assistttant share.
-- The **chat panel** stays open. Type while a task runs and Assistttant sees it at its next step. Questions and approvals appear there too.
-- The **library** is an ordinary folder (`~/Assistttant` by default). Chats and reminders are in its `.assistttant` folder. `Memory.md` holds what Assistttant remembers.
-- **Sync** compares each file with the last version both sides had. If a file changed on two computers, both versions are kept. Deleted and replaced files stay recoverable for 30 days in the app's `history` data folder, and Drive deletions go to Drive's trash.
-- Keys are encrypted with the system keychain and never sync.
-
-By default Assistttant asks before it runs commands, deletes, leaves the library, contacts your local network, replaces Drive files, or clicks and types on websites. It never types into password fields.
+- **Each task runs as a Claude Code session.** The session id is kept with the chat, and the next message resumes that session. If Claude Code no longer has the session (for example, on another computer), a new one starts with a written summary of the chat so far.
+- **The app's own tools** (files with undo, commands, the web tab, Google Drive, reminders, memory, questions and approvals) reach Claude Code through a small MCP server inside the app. It listens on `127.0.0.1`, and each task gets its own secret address.
+- **Built-in tools are limited.** Claude Code's only built-in tools here are WebSearch, WebFetch and Read. Read may open only files that Claude Code itself saved for the current session, such as a PDF returned by `read_file`. Everything else is refused (`--permission-mode dontAsk`).
+- **Settings and API keys are kept out.** Claude Code runs without your user or project settings files (`--setting-sources ""`) and with no MCP servers other than the app's (`--strict-mcp-config`). `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are removed from its environment, so usage always goes to your plan.
+- **Messages sent mid-task.** A message typed while a task runs reaches Claude with the next tool result. If it arrives after the last tool call, it starts a new turn when the current one ends.
+- **The rest is unchanged from Assistttant:** the library, sync, Drive, the web tab, approvals and undo.
 
 ## Limits
 
-- Reminders appear only while Assistttant is running.
-- Empty folders, symbolic links, files over 200 MB, `.git` and `node_modules` do not sync.
-- Voice output uses the system voices. There is no voice input.
-- Updates are manual: rebuild and reinstall.
+- Everything in Assistttant's README Limits section still applies.
+- When your plan's usage limit is reached, tasks stop until it resets. Press Retry after that.
+- Claude Code saves its sessions under `~/.claude/projects`. They also appear in `claude --resume` when you run it from the library folder.
 
 ## Development
 
 ```bash
 npm start          # run from source
-npm test           # agent, tools and sync, against a mock Claude and a mock Drive
-npm run test:e2e   # drives the real app
+npm test           # task loop (against a fake Claude Code), tools, MCP server and sync
+npm run test:e2e   # drives the real app against the fake Claude Code
 npm run typecheck
-npm run dist:win   # Windows installer
 ```
 
 | File | Purpose |
 |---|---|
-| `src/main/agent.js` | Claude requests, the task loop, approvals, history repair |
-| `src/main/tools.js` | What Assistttant can do, and what needs approval |
+| `src/main/agent.js` | Runs Claude Code, turns its stream into chat events, approvals, sessions |
+| `src/main/mcp.js` | The local MCP server that gives Claude Code the app's tools |
+| `src/main/tools.js` | What the assistant can do, and what needs approval |
 | `src/main/sync.js`, `google.js` | Sync engine, Google sign-in and Drive |
 | `src/main/browser.js` | The web tab |
 | `src/main/main.js` | Window, storage, the calls the interface may make |
 | `src/renderer/` | The interface |
+| `test/fake-claude.mjs` | A scripted stand-in for `claude -p`, used by the tests |

@@ -246,8 +246,8 @@ function banner() {
   const row = (k, v) => [h('dt', {}, k), h('dd', {}, v)];
   return [
     h('dl', { class: 'banner' }, row('Computer', s.deviceName), row('Library', s.libraryPath), row('Model', app.modelName()), row('Sync', app.syncText())),
-    s.hasKey || s.envKey ? h('div', { class: 'dim' }, 'Steps appear here while Assistttant works.')
-      : h('div', {}, 'Assistttant needs a Claude API key. ', h('button', { class: 'primary', onclick: () => app.openSettings() }, 'Add key')),
+    s.claudeFound ? h('div', { class: 'dim' }, 'Steps appear here while Assistttant works.')
+      : h('div', {}, 'Assisttant CLI needs Claude Code. ', h('button', { class: 'primary', onclick: () => app.openSettings() }, 'Set up')),
   ];
 }
 

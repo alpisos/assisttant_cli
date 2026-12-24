@@ -4,18 +4,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Readable } from 'node:stream';
-import Anthropic from '@anthropic-ai/sdk';
 import {
   app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, Notification, protocol, safeStorage, shell, Tray,
 } from 'electron';
-import { Agent, EFFORTS, explain, MODELS } from './agent.js';
+import { Agent, claudeStatus, EFFORTS, findClaude, MODELS } from './agent.js';
+import { McpBridge } from './mcp.js';
 import { Browser } from './browser.js';
 import { ChatStore, Reminders } from './chats.js';
 import { DriveBackend, Google } from './google.js';
 import { extOf, Library, looksBinary, safeName } from './library.js';
 import { Secrets, Settings } from './settings.js';
 import { FolderBackend, SyncEngine } from './sync.js';
-import { Toolbox } from './tools.js';
+import { Toolbox, TOOLS } from './tools.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..', '..');
@@ -24,7 +24,7 @@ const WIN = process.platform === 'win32';
 
 if (process.env.ASSISTTTANT_USER_DATA) app.setPath('userData', path.resolve(process.env.ASSISTTTANT_USER_DATA));
 if (process.platform === 'linux') app.commandLine.appendSwitch('enable-features', 'GlobalShortcutsPortal'); // global hotkey on Wayland
-app.setAppUserModelId('local.assistttant.desktop');
+app.setAppUserModelId('local.assisttant-cli.desktop');
 if (!app.requestSingleInstanceLock()) app.exit();
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'library', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
@@ -97,15 +97,6 @@ function watchLibrary() {
 }
 
 // ---------------------------------------------------------------- agent wiring
-
-async function makeClient() {
-  const apiKey = secrets.get('anthropicKey') || process.env.ANTHROPIC_API_KEY;
-  if (apiKey) return new Anthropic({ apiKey });
-  // Without a key, the SDK can use an `ant auth login` sign-in or a token from the environment.
-  const signedIn = process.env.ANTHROPIC_AUTH_TOKEN || fs.existsSync(path.join(os.homedir(), '.config', 'anthropic')) || (process.env.APPDATA && fs.existsSync(path.join(process.env.APPDATA, 'Anthropic')));
-  if (signedIn) return new Anthropic();
-  throw Object.assign(new Error('Add your Claude API key in Settings to start.'), { code: 'NO_KEY' });
-}
 
 function shrinkImage(buf) {
   const type = buf[0] === 0x89 ? 'image/png' : buf[0] === 0xff ? 'image/jpeg' : buf.subarray(0, 3).toString() === 'GIF' ? 'image/gif' : buf.subarray(8, 12).toString() === 'WEBP' ? 'image/webp' : '';
@@ -193,22 +184,22 @@ async function undo(chatId, callId) {
 
 const publicSettings = () => ({
   ...settings.all(),
-  hasKey: secrets.has('anthropicKey'),
-  envKey: Boolean(process.env.ANTHROPIC_API_KEY),
+  claudeFound: Boolean(findClaude(settings.get('claudePath'))),
   googleConfigured: google.configured,
   googleConnected: google.connected,
   secretsPersist: secrets.persistent,
 });
 
 async function applySettings(patch) {
-  const { anthropicKey, googleClientId, googleClientSecret, ...plain } = patch;
-  for (const [key, value] of Object.entries({ anthropicKey, googleClientId, googleClientSecret })) {
+  const { googleClientId, googleClientSecret, ...plain } = patch;
+  for (const [key, value] of Object.entries({ googleClientId, googleClientSecret })) {
     if (typeof value === 'string') secrets.set(key, value.trim());
   }
   await secrets.flush();
   if (plain.model && !MODELS[plain.model]) throw new Error('Unknown model');
   if (plain.effort && !EFFORTS.includes(plain.effort)) throw new Error('Unknown effort');
   if (plain.libraryPath) throw new Error('Use chooseLibrary');
+  if ('claudePath' in plain && typeof plain.claudePath !== 'string') throw new Error('Invalid Claude Code location');
   if (plain.syncFolder) {
     const rel = path.relative(library.root, plain.syncFolder);
     const back = path.relative(plain.syncFolder, library.root);
@@ -225,11 +216,11 @@ async function applySettings(patch) {
 
 function setStartAtLogin(on) {
   if (WIN) { app.setLoginItemSettings({ openAtLogin: on }); return; }
-  const file = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'autostart', 'assistttant.desktop');
+  const file = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'autostart', 'assisttant-cli.desktop');
   if (!on) { fs.rmSync(file, { force: true }); return; }
   const exec = process.env.APPIMAGE || process.execPath;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `[Desktop Entry]\nType=Application\nName=Assistttant\nExec="${exec}"${app.isPackaged ? '' : ` "${ROOT}"`}\n`);
+  fs.writeFileSync(file, `[Desktop Entry]\nType=Application\nName=Assisttant CLI\nExec="${exec}"${app.isPackaged ? '' : ` "${ROOT}"`}\n`);
 }
 
 async function pick(options) {
@@ -374,8 +365,14 @@ const api = {
   openLink: (url) => { if (/^https?:/i.test(url)) return shell.openExternal(url); },
   // settings
   settings: applySettings,
-  testKey: async () => {
-    try { await (await makeClient()).models.list({ limit: 1 }); } catch (err) { throw new Error(explain(err).message); }
+  testClaude: async () => {
+    const r = claudeStatus(findClaude(settings.get('claudePath')));
+    if (!r.ok) throw new Error(r.message);
+    return r.message;
+  },
+  chooseClaude: async () => {
+    const [file] = await pick({ properties: ['openFile'], title: 'Where is Claude Code (the claude program)?' });
+    return file ? applySettings({ claudePath: file }) : publicSettings();
   },
   chooseLibrary: async () => {
     const [dir] = await pick({ properties: ['openDirectory', 'createDirectory'], defaultPath: library.root });
@@ -532,7 +529,7 @@ app.whenReady().then(async () => {
   try {
     library = new Library(settings.get('libraryPath'), path.join(data, 'history'));
   } catch (err) {
-    const fallback = path.join(os.homedir(), 'Assistttant');
+    const fallback = path.join(os.homedir(), 'Assisttant CLI');
     dialog.showErrorBox('Library folder is not available', `${settings.get('libraryPath')}\n${err.message}\n\nUsing ${fallback} for now. Your setting is unchanged.`);
     library = new Library(fallback, path.join(data, 'history'));
   }
@@ -547,8 +544,11 @@ app.whenReady().then(async () => {
     trash: (abs) => shell.trashItem(abs),
     openFile: (rel) => emit({ type: 'open-file', path: rel }),
   });
+  const bridge = new McpBridge(TOOLS);
+  await bridge.start();
   agent = new Agent({
-    chats: () => chats, client: makeClient, settings: () => settings.all(), toolbox, context: contextFor, emit: onAgentEvent,
+    chats: () => chats, settings: () => settings.all(), toolbox, context: contextFor, emit: onAgentEvent,
+    bridge, claude: (custom) => findClaude(custom), cwd: () => library.root,
     saved: () => { emit({ type: 'chats', changed: [] }); touch(); },
   });
   engine = new SyncEngine({ library, stateFile: path.join(data, 'sync-state.json'), device: settings.get('deviceName'), isBusy: (rel) => chats.isBusy(rel) });

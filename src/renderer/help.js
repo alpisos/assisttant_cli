@@ -8,16 +8,16 @@ const EXAMPLES = [
   'Remind me tomorrow at 9:00 to water the plants',
 ];
 
-const KEYS_URL = 'https://platform.claude.com/settings/keys';
+const CLAUDE_URL = 'https://code.claude.com/docs/en/setup';
 const link = (href, text) => h('a', { href }, text);
 
 /** [question, answer paragraphs]. An answer is a function so links are built fresh each time. */
 const FAQ = [
   ['Getting started and cost', [
-    ['Why do I need an API key?', () => ['Assistttant talks to Claude through the Claude API, and the key tells Anthropic whose account to use. ', link(KEYS_URL, 'Create one in the Claude Console'), ' and add it in Settings.']],
-    ['Does my claude.ai subscription cover this?', () => ['API use is billed separately. Some plans (Max, Ultra and Team) include monthly API credits, which you claim on claude.ai.']],
-    ['How much does it cost?', () => ['You pay for what each task reads and writes, so long tasks and high effort cost more. The bottom bar shows an estimate for the open chat. To spend less, choose Haiku or Sonnet, lower the effort, and start a new chat for each new subject. You can set a monthly limit in the Claude Console.']],
-    ['It says my credit balance is too low.', () => ['Your Claude Console account has no credit left. Add some under Billing there, then press Retry in the chat.']],
+    ['What do I need?', () => ['Claude Code, signed in with your Claude account. ', link(CLAUDE_URL, 'Install Claude Code'), ', open a terminal, run "claude" and sign in once. Assisttant CLI uses that sign-in, so there is no API key.']],
+    ['Does my Claude subscription cover this?', () => ['Yes. Tasks run on your Claude plan and count toward its usage limits, together with claude.ai and Claude Code. There is no separate bill.']],
+    ['How much can I use it?', () => ["As much as your plan's limits allow. Long tasks and high effort use more. The bottom bar shows how much of the 5-hour limit is used; hover it for the weekly limit. To go further, choose Haiku or Sonnet, lower the effort, and start a new chat for each new subject."]],
+    ['It says my usage limit is reached.', () => ["Your plan's limit resets after a while; the bottom bar shows when. Press Retry in the chat after that."]],
     ['Does it work offline?', () => ['You can open and edit your files. Tasks, web pages and Drive need the internet.']],
   ]],
   ['Privacy and safety', [
@@ -25,7 +25,7 @@ const FAQ = [
     ['Can it delete or change my files?', () => ['It creates and edits files in your library without asking. It asks before deleting, running a command, or touching anything outside the library. Setting approvals to "Never ask" turns those questions off.']],
     ['How do I undo something?', () => ['Press Undo next to the step in the Work tab. This works for file changes, on the computer where they were made. Effects of commands, website actions and Drive changes cannot be undone from here.']],
     ['Can it see my passwords?', () => ['It refuses to type into password fields, so sign in to websites yourself in the Web tab. After that it can use the site as you, so it asks before it clicks or types.']],
-    ['Where are my API key and Google sign-in kept?', () => ['On this computer only, encrypted by the system keychain. They never sync.']],
+    ['Where is my sign-in kept?', () => ['Your Claude sign-in belongs to Claude Code. The Google sign-in stays on this computer, encrypted by the system keychain. Neither syncs.']],
   ]],
   ['Everyday use', [
     ['Can I change my mind during a task?', () => ['Yes. Type in the chat and it sees your message at its next step. Press Stop, or Esc in the chat box, to end the task.']],
@@ -36,7 +36,7 @@ const FAQ = [
     ['Can I talk to it?', () => ['Not yet. It can read replies aloud, which you turn on in Settings.']],
   ]],
   ['Google Drive and sync', [
-    ['How do I use it on two computers?', () => ['Install it on both, then choose the same sync method in Settings on each. Files, chats, memory and reminders sync. Add your API key on each computer.']],
+    ['How do I use it on two computers?', () => ['Install it on both, then choose the same sync method in Settings on each. Files, chats, memory and reminders sync. Install Claude Code and sign in on each computer.']],
     ['Why do I have to create a Google client?', () => ['Google only lets registered apps into Drive. Making your own free client keeps access between you and Google. Settings lists the steps. Use the same client on every computer.']],
     ['Google says the app is not verified.', () => ['That is expected for a client you made yourself. If you recognise your own app name, choose Advanced and continue.']],
     ['It cannot find a file that is in my Drive.', () => ['By default it only sees files it created. Change Access to "All of my Drive" in Settings, then disconnect and connect again.']],
@@ -70,7 +70,7 @@ export function makeHelpTab(app, startTour) {
       pane.replaceChildren(h('div', { class: 'scroll' }, h('div', { class: 'help' },
         h('h2', {}, 'Set up'),
         h('ul', { class: 'setup' },
-          check(s.hasKey || s.envKey, 'Add a Claude API key (required)', settingsButton('Add key')),
+          check(s.claudeFound, 'Install Claude Code and sign in (required)', settingsButton('Set up')),
           check(s.googleConnected, 'Connect Google Drive (optional)', settingsButton('Connect')),
           check(s.syncMode !== 'off', 'Turn on sync between computers (optional)', settingsButton('Set up'))),
         h('button', { class: 'outline', onclick: startTour }, 'Take the tour again'),
@@ -92,7 +92,7 @@ export function startTour({ app, views, done }) {
     { title: 'Work', target: '#pane', view: 'work', text: 'Every step shows up here as it happens. Click a step to see the details, or press Undo to reverse a file change.' },
     { title: 'Files', target: '#pane', view: 'files', text: 'Your library: notes, images, links and documents. Drop things in, or press Ctrl+Shift+V to save what you copied.' },
     { title: 'Web', target: '#pane', view: 'web', text: 'A browser you share with Assistttant. Sign in to a site here yourself if you want help with it. It asks before it clicks or types.' },
-    { title: 'Status bar', target: '#status', text: 'Sync on the left. On the right, the estimated cost of this chat, whether it asks before risky steps, and which Claude model it uses. Click any of them except the cost to change it.' },
+    { title: 'Status bar', target: '#status', text: 'Sync on the left. On the right, how much of your plan usage limit is used, whether it asks before risky steps, and which Claude model it uses. Click any of them except the usage to change it.' },
     { title: 'Connect Claude', key: true },
   ];
   const spot = h('div', { class: 'spot', hidden: true });
@@ -116,20 +116,16 @@ export function startTour({ app, views, done }) {
 
   const keyStep = () => {
     const s = app.settings();
-    if (s.hasKey || s.envKey) return [h('p', {}, 'A Claude API key is already set up. You are ready to go.')];
-    const input = h('input', { type: 'password', autocomplete: 'off', placeholder: 'Paste your API key', 'aria-label': 'Claude API key' });
-    const save = h('button', { type: 'submit', class: 'outline' }, 'Save and test');
+    const test = h('button', { class: 'outline', onclick: async () => {
+      test.disabled = true;
+      const message = await attempt(() => call('testClaude'));
+      test.disabled = false;
+      if (message) toast(message);
+    } }, 'Test the connection');
     return [
-      h('p', {}, 'Assistttant needs a Claude API key. ', link(KEYS_URL, 'Create one in the Claude Console'), ', then paste it here. Usage is billed to that account, so set a monthly limit there.'),
-      h('form', { class: 'key', onsubmit: async (e) => {
-        e.preventDefault();
-        if (!input.value.trim()) return;
-        save.disabled = true;
-        const works = await attempt(async () => { await app.change({ anthropicKey: input.value }); await call('testKey'); return true; });
-        if (works) { toast('Claude is connected.'); draw(); return; }
-        save.disabled = false;
-        await app.change({ anthropicKey: '' }); // do not keep a key that failed its test
-      } }, input, save),
+      h('p', {}, 'Assisttant CLI works through Claude Code, signed in with your Claude plan. ', s.claudeFound ? 'Claude Code is installed.' : [link(CLAUDE_URL, 'Install Claude Code'), ' first.']),
+      h('p', {}, 'If you have not signed in yet, open a terminal, run "claude" and follow the steps.'),
+      test,
       h('p', { class: 'dim' }, 'You can also do this later in Settings.'),
     ];
   };

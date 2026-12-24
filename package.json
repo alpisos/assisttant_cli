@@ -1,8 +1,8 @@
 {
-  "name": "assistttant-desktop",
-  "productName": "Assistttant",
+  "name": "assisttant-cli",
+  "productName": "Assisttant CLI",
   "version": "0.2.0",
-  "description": "Personal desktop assistant powered by Claude",
+  "description": "Personal desktop assistant that runs on your Claude plan through Claude Code",
   "author": "Assistttant",
   "license": "UNLICENSED",
   "private": true,
@@ -18,8 +18,8 @@
     "dist:linux": "electron-builder --linux rpm AppImage"
   },
   "build": {
-    "appId": "local.assistttant.desktop",
-    "productName": "Assistttant",
+    "appId": "local.assisttant-cli.desktop",
+    "productName": "Assisttant CLI",
     "files": [
       "src/**/*",
       "build/icon.png",
@@ -41,11 +41,10 @@
       "icon": "build/icon.png",
       "category": "Utility",
       "maintainer": "Assistttant",
-      "synopsis": "Personal desktop assistant powered by Claude"
+      "synopsis": "Personal desktop assistant that runs on your Claude plan through Claude Code"
     }
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.25.0",
     "@fontsource/cascadia-mono": "^5.3.1",
     "dompurify": "^3.5.2",
     "marked": "^18.4.4"

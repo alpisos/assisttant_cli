@@ -71,7 +71,7 @@ export const TOOLS = [
     at: str('For set: local date and time, such as 2027-01-31T09:00'),
     id: str('For cancel: the reminder id'),
   }, ['action']),
-  tool('browser_open', "Open a page in the app's own web tab, which the user can see. Use it for pages that need interaction, a sign-in or JavaScript. For ordinary reading, web_search and web_fetch are faster.", { url: str('The address') }, ['url']),
+  tool('browser_open', "Open a page in the app's own web tab, which the user can see. Use it for pages that need interaction, a sign-in or JavaScript. For ordinary reading, WebSearch and WebFetch are faster.", { url: str('The address') }, ['url']),
   tool('browser_read', 'Read the current page in the web tab: its text, plus numbered links, buttons and fields.'),
   tool('browser_click', 'Click a numbered element from the latest browser_read.', { ref: { type: 'integer' }, purpose: str('What the click does, in a few words') }, ['ref', 'purpose']),
   tool('browser_type', 'Type into a numbered field from the latest browser_read. Password fields are refused: ask the user to sign in themselves in the web tab.', { ref: { type: 'integer' }, text: str('Text to enter'), submit: { type: 'boolean', description: 'Press Enter afterwards' } }, ['ref', 'text']),

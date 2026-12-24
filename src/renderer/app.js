@@ -56,8 +56,15 @@ const app = {
     if (rel) app.openFile(rel, true);
   },
   onUsage(u) {
-    $('#st-usage').textContent = u.cost ? `about $${u.cost < 1 ? u.cost.toFixed(3) : u.cost.toFixed(2)}` : '';
-    $('#st-usage').title = u.cost ? `Estimated cost of this chat at list prices, without web search fees. Context: ${(u.context ?? 0).toLocaleString()} tokens` : '';
+    // Claude Code reports how much of the plan's usage windows is used.
+    const five = u.limits?.five_hour;
+    const week = u.limits?.seven_day;
+    const pct = (w) => `${Math.round((w.used ?? 0) * 100)}%`;
+    const when = (w) => (w.resetsAt ? new Date(w.resetsAt * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : 'soon');
+    $('#st-usage').textContent = five ? `plan ${pct(five)} used` : '';
+    $('#st-usage').title = five
+      ? [`5-hour limit: ${pct(five)} used, resets ${when(five)}`, week ? `Weekly limit: ${pct(week)} used, resets ${when(week)}` : '', `Context: ${(u.context ?? 0).toLocaleString()} tokens`].filter(Boolean).join('\n')
+      : '';
   },
 };
 
@@ -137,14 +144,17 @@ const settingsTab = {
 
     pane.replaceChildren(h('div', { class: 'scroll' }, h('div', { class: 'settings' },
       h('h2', {}, 'Claude'),
-      row('API key', secret('anthropicKey', settings.hasKey)),
-      h('p', {}, 'Create a key in the ', link('https://platform.claude.com/settings/keys', 'Claude Console'), '. Usage is billed to that account, separately from a claude.ai plan. Set a monthly limit there.'),
-      settings.envKey && !settings.hasKey ? h('p', {}, 'Using the key from the ANTHROPIC_API_KEY environment variable.') : null,
-      settings.secretsPersist ? null : h('p', { class: 'warn' }, 'No system keychain was found, so keys last only until you close Assistttant. On Fedora, set up GNOME Keyring or KWallet.'),
-      row('Connection', h('button', { onclick: () => attempt(async () => { await call('testKey'); toast('Claude is connected.'); }) }, 'Test')),
+      h('p', {}, "Assisttant CLI works through Claude Code, signed in with your Claude plan, so it needs no API key. Tasks count toward your plan's usage limits, together with claude.ai and Claude Code."),
+      settings.claudeFound ? null : h('p', { class: 'warn' }, 'Claude Code was not found. ', link('https://code.claude.com/docs/en/setup', 'Install it'), ', then open a terminal, run "claude" and sign in.'),
+      row('Claude Code', h('button', { onclick: () => attempt(async () => toast(await call('testClaude'))) }, 'Test'),
+        h('button', { onclick: async () => { const next = await attempt(() => call('chooseClaude')); if (next) { settings = next; this.mount(pane); } } }, 'Choose location'),
+        settings.claudePath ? h('button', { onclick: () => set({ claudePath: '' }) }, 'Find automatically') : null),
+      settings.claudePath ? h('p', { class: 'dim' }, `Using ${settings.claudePath}`) : null,
+      h('p', {}, 'To sign in or switch account, run "claude" in a terminal and type /login.'),
+      settings.secretsPersist ? null : h('p', { class: 'warn' }, 'No system keychain was found, so the Google sign-in lasts only until you close Assisttant CLI. On Fedora, set up GNOME Keyring or KWallet.'),
       row('Model', select('model', Object.entries(models))),
       row('Effort', select('effort', efforts.map((e) => [e, EFFORT_NAMES[e]]))),
-      h('p', {}, 'Higher effort thinks longer and costs more.'),
+      h('p', {}, 'Higher effort thinks longer and uses more of your plan.'),
       row('Approvals', select('permissions', [['ask', 'Ask before risky steps'], ['trust', 'Never ask']])),
       h('p', {}, settings.permissions === 'ask'
         ? 'Assistttant asks before running commands, deleting, reaching files outside the library, or clicking and typing on websites.'
