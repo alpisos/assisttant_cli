@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: library:; media-src library:; frame-src library:; object-src library:">
+<title>Assistttant</title>
+<link rel="stylesheet" href="../../node_modules/@fontsource/cascadia-mono/400.css">
+<link rel="stylesheet" href="../../node_modules/@fontsource/cascadia-mono/600.css">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header id="bar">
+  <div id="tabs" role="tablist"></div>
+  <button id="new-tab" class="bar-btn" title="New note (Ctrl+N)" aria-label="New note">+</button>
+  <button id="menu-btn" class="bar-btn" title="Commands (Ctrl+Shift+P)" aria-label="Commands"><i class="down"></i></button>
+  <div id="drag"></div>
+  <div id="window-buttons" hidden>
+    <button data-win="minimize" aria-label="Minimize">&#x2013;</button>
+    <button data-win="maximize" aria-label="Maximize">&#x25A1;</button>
+    <button data-win="close" aria-label="Close">&#x2715;</button>
+  </div>
+</header>
+<main>
+  <section id="pane" aria-label="Work area"></section>
+  <div id="split" role="separator" aria-label="Resize chat" tabindex="0"></div>
+  <aside id="chat" aria-label="Chat">
+    <div id="chat-head">
+      <button id="chat-title" title="Chat history (Ctrl+H)"><span></span><i class="down"></i></button>
+      <button id="new-chat" title="New chat (Ctrl+T)" aria-label="New chat">+</button>
+    </div>
+    <div id="log" aria-live="polite"></div>
+    <div id="prompt-slot"></div>
+    <div id="queued"></div>
+    <form id="composer">
+      <div id="attached"></div>
+      <div id="input-row">
+        <span id="caret" aria-hidden="true">❯</span>
+        <textarea id="input" rows="1" aria-label="Message"></textarea>
+      </div>
+      <div id="composer-actions">
+        <button type="button" id="attach" title="Attach files">Attach</button>
+        <span class="grow"></span>
+        <button type="button" id="stop" hidden title="Stop (Esc)">Stop</button>
+        <button type="submit" id="send">Send</button>
+      </div>
+    </form>
+  </aside>
+</main>
+<footer id="status">
+  <button id="st-sync"></button>
+  <span class="grow"></span>
+  <span id="st-usage"></span>
+  <button id="st-perm"></button>
+  <button id="st-model"></button>
+</footer>
+<div id="overlay" hidden></div>
+<div id="toasts" role="status"></div>
+<script src="../../node_modules/marked/lib/marked.umd.js"></script>
+<script src="../../node_modules/dompurify/dist/purify.min.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
