@@ -69,7 +69,9 @@ export function claudeEnv(base = process.env) {
   env.MCP_TOOL_TIMEOUT = '86400000'; // a tool call can wait for the user's approval
   env.MAX_MCP_OUTPUT_TOKENS = '60000';
   const extra = [path.join(os.homedir(), '.local', 'bin')];
-  env.PATH = [...extra, env.PATH ?? ''].join(path.delimiter);
+  // Windows usually calls it "Path"; adding a second "PATH" would hide the real one.
+  const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+  env[key] = [...extra, env[key] ?? ''].join(path.delimiter);
   return env;
 }
 

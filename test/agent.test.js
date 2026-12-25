@@ -293,3 +293,11 @@ test('commands time out and do not see API keys', async () => {
   assert.match(r.output, /ünï/);
   assert.equal((await runShell(win ? 'Start-Sleep 20' : 'sleep 20', { cwd: os.tmpdir(), timeout: 700 })).timedOut, true);
 });
+
+test('Claude Code keeps the whole PATH, whatever its letter case', () => {
+  for (const key of ['Path', 'PATH']) {
+    const env = claudeEnv({ [key]: 'one' });
+    assert.deepEqual(Object.keys(env).filter((k) => k.toUpperCase() === 'PATH'), [key]);
+    assert.ok(env[key].endsWith(`${path.delimiter}one`));
+  }
+});
