@@ -21,7 +21,7 @@ A personal desktop assistant for Windows and Fedora. It looks and works like Ass
    sudo dnf install ./dist/assisttant-cli-*.rpm
    ```
 
-   **Windows:** install Node.js, run `npm install` and `npm run dist:win`, then run `dist\Assisttant CLI Setup 0.3.0.exe`.
+   **Windows:** install Node.js, run `npm install` and `npm run dist:win`, then run `dist\Assisttant CLI Setup 0.4.0.exe`.
 
 `npm start` runs the app without installing it.
 
@@ -35,6 +35,9 @@ Assistttant CLI finds `claude` on your PATH, in `~/.local/bin`, or in the other 
 - **Settings and API keys are kept out.** Claude Code runs without your user or project settings files (`--setting-sources ""`) and with no MCP servers other than the app's (`--strict-mcp-config`). `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are removed from its environment, so usage always goes to your plan.
 - **Messages sent mid-task.** A message typed while a task runs reaches Claude with the next tool result. If it arrives after the last tool call, it starts a new turn when the current one ends.
 - **It can see a whole page of pictures.** `browser_images` scrolls the web tab to the bottom and shows Claude every picture on numbered sheets.
+- **Context items.** Each chat keeps numbered notes with its lasting facts and decisions. The assistant writes them, and you can edit them: right-click the chat title and choose Open context. They are small files in `.assistttant/context`, so they sync, and each names the chats that use it.
+- **Long chats use less of your plan.** With Auto-refresh (on by default), a chat that reaches about 120,000 tokens continues in a fresh Claude conversation. It gets Memory.md, the context items, a short handoff note and the latest messages. Nothing is deleted, and the assistant can search the older messages. "Refresh now" in the same menu does it by hand.
+- **Search covers every chat.** Ctrl+H finds words in titles and messages, whatever the accents.
 - **Chat files stay small.** Pictures in chats are separate files in `.assistttant/pictures`, named after their content, so each is stored and synced once. Chats from before 0.3 are converted when the app starts, and the old file stays in the `history` data folder for 30 days. Versions before 0.3 cannot show these pictures, so update every computer.
 - **The rest is unchanged from Assistttant:** the library, sync, Drive, the web tab, approvals and undo.
 - **The internal name keeps the old spelling** (`productName` in `package.json`, "Assisttant CLI"). The settings folder and the key that protects saved sign-ins depend on it, so changing it would sign you out.
@@ -59,6 +62,8 @@ npm run typecheck
 | `src/main/agent.js` | Runs Claude Code, turns its stream into chat events, approvals, sessions |
 | `src/main/mcp.js` | The local MCP server that gives Claude Code the app's tools |
 | `src/main/tools.js` | What the assistant can do, and what needs approval |
+| `src/main/chats.js` | Saved chats, their pictures and search |
+| `src/main/context.js` | Context items |
 | `src/main/sync.js`, `google.js` | Sync engine, Google sign-in and Drive |
 | `src/main/browser.js` | The web tab |
 | `src/main/main.js` | Window, storage, the calls the interface may make |

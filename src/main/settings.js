@@ -9,6 +9,7 @@ export const DEFAULTS = {
   claudePath: '', // empty: find Claude Code automatically
   effort: 'medium',
   permissions: 'ask', // 'ask' | 'trust'
+  autoRefresh: true, // give Claude a fresh start when a chat gets long
   syncMode: 'off', // 'off' | 'drive' | 'folder'
   syncFolder: '',
   driveAccess: 'app', // 'app' (files Assistttant creates) | 'full'

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { ChatStore } from '../src/main/chats.js';
+import { ChatStore, fold } from '../src/main/chats.js';
 import { Library } from '../src/main/library.js';
 
 const bytes = (seed) => Buffer.from(Array.from({ length: 3000 }, (_, i) => (i * 7 + seed) % 256));
@@ -112,6 +112,24 @@ test('deleting a chat removes only the pictures no other chat shows', async (t) 
 test('picture names cannot lead anywhere else', (t) => {
   const { chats } = setup(t);
   for (const name of ['../chats/a.json', `${'a'.repeat(64)}.svg`, '', `x${'a'.repeat(64)}.png`]) assert.throws(() => chats.picturePath(name), /Invalid/);
+});
+
+test('search finds words in any chat, whatever the accents, and skips what is not said', async (t) => {
+  const s = setup(t);
+  const say = (role, text) => ({ role, content: [{ type: 'text', text }] });
+  s.old('coffee', [say('user', '<app_context>\nKadıköy secret\n</app_context>'), say('user', 'Where in KADIKÖY is good coffee?'), say('assistant', `${'long intro '.repeat(20)}BLAK in Kadıköy has İyi kahve.`), { role: 'note', content: 'Refreshed kadikoy' }]);
+  s.old('many', Array.from({ length: 20 }, () => say('user', 'kadikoy again')));
+  fs.utimesSync(s.file('many'), new Date(), new Date());
+  const hits = await s.chats.search('kadikoy');
+  assert.equal(hits.filter((h) => h.chat === 'many').length, 8, 'one chat does not fill the list');
+  assert.deepEqual(hits.filter((h) => h.chat === 'coffee').map((h) => [h.i, h.who]), [[2, 'Assistant'], [1, 'User']]);
+  const [hit] = await s.chats.search('iyi blak');
+  assert.match(hit.text, /^\.\.\..*BLAK in Kadıköy/);
+  assert.deepEqual(await s.chats.search('kadikoy tea'), []);
+  assert.deepEqual(await s.chats.search('  '), []);
+  s.old('asked', [{ role: 'assistant', content: [{ type: 'tool_use', id: 'q', name: 'ask_user', input: { question: 'Which colour?' } }] }, user({ type: 'tool_result', tool_use_id: 'q', content: 'The user answered: Purple' })]);
+  assert.deepEqual((await s.chats.search('purple')).map((h) => [h.i, h.who, h.text]), [[0, 'User', 'Purple']], 'an answer is found where the chat shows it');
+  assert.equal(fold('İIıŞğÜ ß é').length, 'İIıŞğÜ ß é'.length);
 });
 
 test('the chat list sends the interface only what it shows', async (t) => {

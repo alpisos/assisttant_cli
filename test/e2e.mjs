@@ -148,6 +148,25 @@ try {
   const [saved] = await api('chats');
   const chatFile = fs.readFileSync(path.join(lib, '.assistttant/chats', `${saved.id}.json`), 'utf8');
   assert.doesNotMatch(chatFile, /base64/, 'no picture is stored inside the chat file');
+  await js("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', ctrlKey: true, bubbles: true }))");
+  await js("(() => { const i = document.querySelector('.popup input'); i.value = 'BREAKFAST'; i.dispatchEvent(new Event('input')); })()");
+  await until("document.querySelector('.popup .item')?.textContent.includes('Old town')", 'an answer to a question is found');
+  await js("(() => { const i = document.querySelector('.popup input'); i.value = 'clock form'; i.dispatchEvent(new Event('input')); })()");
+  await until("document.querySelector('.popup .item')?.textContent.includes('checked')", 'a match inside a message');
+  await shot('5-search');
+  await js("document.querySelector('.popup .item').click()");
+  await until("document.querySelector('.msg.found')?.textContent.includes('trip note')", 'the search opens the message');
+  await js("document.querySelector('#chat-title').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 900, clientY: 60 }))");
+  await click('.popup .item', 'Open context');
+  await until("document.querySelector('.context .empty')", 'an empty context tab');
+  await click('.toolbar button', 'Add item');
+  await js("(() => { const [i, t] = document.querySelectorAll('.card input, .card textarea'); i.value = 'Hotel'; t.value = 'Old town'; t.dispatchEvent(new Event('change', { bubbles: true })); })()");
+  await until("document.querySelector('.card .number')?.textContent === '#1'", 'the item is saved');
+  await shot('5-context');
+  const [item] = await api('context', saved.id);
+  assert.equal(item.text, 'Old town');
+  assert.equal((await api('saveContext', saved.id, { id: item.id, title: 'Hotel', text: 'z', updated: 'older' })).conflict, true);
+  await click('.tab', 'Work');
   assert.equal(await js("fetch('library://pictures/..%2Fchats%2F" + saved.id + ".json').then((r) => r.status, () => 'blocked')"), 'blocked');
 
   await click('.tab', 'Files');

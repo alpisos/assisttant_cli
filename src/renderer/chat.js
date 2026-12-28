@@ -16,6 +16,8 @@ const VERBS = {
   browser_open: ['Browse', (i) => i.url], browser_read: ['Read page', () => ''], browser_click: ['Click', (i) => i.purpose], browser_type: ['Type', (i) => i.text],
   browser_screenshot: ['Screenshot', () => ''], browser_images: ['See pictures', () => ''], drive_search: ['Search Drive', (i) => i.query || 'recent files'], drive_read: ['Read from Drive', (i) => i.file_id],
   drive_create: ['Create in Drive', (i) => i.name], drive_update: ['Update in Drive', (i) => i.file_id],
+  save_context: ['Save context', (i) => i.title], remove_context: ['Remove context', (i) => `#${i.number}`],
+  search_chats: ['Search chats', (i) => i.query], read_chat: ['Read chat', (i) => `from message ${i.message}`],
   web_search: ['Search web', (i) => i.query], web_fetch: ['Read web', (i) => i.url],
 };
 const describe = (name, input = {}) => {
@@ -91,7 +93,11 @@ export function renderChat() {
   }
   keepScroll(log, () => {
     log.replaceChildren(
-      ...C.messages.flatMap((m) => (m.role === 'user' ? [userMessage(m)].filter(Boolean) : m.role === 'assistant' ? assistantMessage(m, answers) : [])),
+      ...C.messages.flatMap((m, i) => {
+        const els = m.role === 'user' ? [userMessage(m)].filter(Boolean) : m.role === 'assistant' ? assistantMessage(m, answers) : m.role === 'note' ? [h('div', { class: 'msg notice' }, m.content)] : [];
+        for (const el of els) el.dataset.message = String(i);
+        return els;
+      }),
       ...C.errors.map((e) => h('div', { class: `msg ${e.notice ? 'notice' : 'error'}` }, e.message, ' ',
         e.settings ? h('button', { onclick: () => app.openSettings() }, 'Open settings') : null,
         !e.notice && !e.final ? h('button', { onclick: retry }, 'Retry') : null)),
@@ -337,7 +343,8 @@ export function newChat() {
   $('#input').focus();
 }
 
-export async function openChat(id) {
+/** `message` is the number of a message to show, for search results. */
+export async function openChat(id, message = -1) {
   await attempt(async () => {
     const chat = await call('chat', id);
     speechSynthesis.cancel();
@@ -346,7 +353,15 @@ export async function openChat(id) {
     renderChat();
     renderWork();
     $('#log').scrollTop = $('#log').scrollHeight;
+    const found = message >= 0 && $(`#log [data-message="${message}"]`);
+    if (found) { found.classList.add('found'); found.scrollIntoView({ block: 'center' }); }
   });
+}
+
+async function refreshChat(id) {
+  if (id !== C.id) await openChat(id);
+  C.errors = [];
+  await attempt(() => call('refreshChat', id));
 }
 
 async function retry() {
@@ -403,15 +418,18 @@ export async function importFiles(files, folder) {
 }
 
 export function showHistory() {
-  palette('Search chats', async (query) => {
-    const list = await call('chats');
-    return list.filter((c) => c.title.toLowerCase().includes(query.toLowerCase())).map((c) => [
+  palette('Search all your chats', async (query) => {
+    const [list, hits] = await Promise.all([call('chats'), query.length > 1 ? call('searchChats', query) : []]);
+    const titles = list.filter((c) => c.title.toLowerCase().includes(query.toLowerCase())).map((c) => [
       c.title, () => openChat(c.id), c.running ? 'running' : c.conflict ? 'conflict copy' : ago(c.updated),
       [
+        ['Open context', () => app.openContext(c.id, c.title)],
+        ['Refresh now', () => refreshChat(c.id)],
         ['Rename', async () => { const t = await ask('Chat name', { value: c.title, action: 'Rename' }); if (t) { await attempt(() => call('renameChat', c.id, t)); if (c.id === C.id) { C.title = t; renderChat(); } } }],
         ['Delete', async () => { if (await ask(`Delete the chat "${c.title}"? It is removed from your other computers too.`, { action: 'Delete' })) { await attempt(async () => { await call('deleteChat', c.id); if (c.id === C.id) newChat(); }); } }],
       ],
     ]);
+    return [...titles.slice(0, 20), ...hits.map((hit) => [hit.text, () => openChat(hit.chat, hit.i), `${hit.title}, ${ago(hit.updated)}`])];
   });
 }
 
@@ -435,7 +453,7 @@ export function initChat(hooks) {
   $('#chat-title').addEventListener('click', showHistory);
   $('#chat-title').addEventListener('contextmenu', (e) => {
     if (!C.id) return;
-    menu([['Rename chat', async () => { const t = await ask('Chat name', { value: C.title, action: 'Rename' }); if (t) await attempt(async () => { await call('renameChat', C.id, t); C.title = t; renderChat(); }); }]], e.clientX, e.clientY);
+    menu([['Open context', () => app.openContext(C.id, C.title)], ['Refresh now', () => refreshChat(C.id)], ['Rename chat', async () => { const t = await ask('Chat name', { value: C.title, action: 'Rename' }); if (t) await attempt(async () => { await call('renameChat', C.id, t); C.title = t; renderChat(); }); }]], e.clientX, e.clientY);
   });
   $('#attach').addEventListener('click', () => attempt(async () => attach(await call('pickFiles', 'Inbox'))));
   const panel = $('#chat');

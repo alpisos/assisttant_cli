@@ -1,0 +1,109 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { INTERNAL } from './library.js';
+
+const DIR = `${INTERNAL}/context`;
+const FILE = /^[0-9a-f]{8}( \([\w -]+\))?\.json$/; // the second form is a copy kept by a sync conflict
+
+/** A conflict copy of a chat uses the items of the chat it came from. */
+const baseId = (chatId) => chatId.split(' (conflict')[0];
+
+/**
+ * Context items: short notes with the lasting facts and decisions of a session
+ * (a tree of chats). An item is stored once, in its own small file, and names the
+ * chats that use it, so a change reaches all of them and two computers can add
+ * items without a conflict.
+ */
+export class ContextItems {
+  constructor(library) {
+    this.library = library;
+    this.dir = path.join(library.root, ...DIR.split('/'));
+    fs.mkdirSync(this.dir, { recursive: true });
+    this.cache = new Map();
+  }
+
+  #file(id) {
+    if (!FILE.test(`${id}.json`)) throw new Error('Invalid context item');
+    return path.join(this.dir, `${id}.json`);
+  }
+
+  async #all() {
+    const items = [];
+    for (const name of await fsp.readdir(this.dir)) {
+      if (!FILE.test(name)) continue;
+      const file = path.join(this.dir, name);
+      const stat = await fsp.stat(file).catch(() => null);
+      if (!stat) continue;
+      let hit = this.cache.get(name);
+      if (hit?.mtime !== stat.mtimeMs) {
+        const item = await fsp.readFile(file, 'utf8').then(JSON.parse).catch(() => null);
+        if (!item) continue;
+        hit = { mtime: stat.mtimeMs, item: { ...item, id: name.slice(0, -5) } };
+        this.cache.set(name, hit);
+      }
+      items.push({ ...hit.item, chats: [...hit.item.chats] });
+    }
+    return items;
+  }
+
+  async #write({ id, ...item }) { await this.library.write(this.#file(id), JSON.stringify(item, null, 1)); }
+
+  /** Every item of a session, by number. */
+  async session(session) {
+    const items = (await this.#all()).filter((i) => i.session === session)
+      .sort((a, b) => a.n - b.n || a.created.localeCompare(b.created) || a.id.localeCompare(b.id));
+    // Two computers can give out the same number while apart. The later item gets the next free one, on both.
+    const taken = new Set();
+    let top = Math.max(0, ...items.map((i) => i.n));
+    for (const item of items) {
+      if (taken.has(item.n)) { item.n = ++top; await this.#write(item); }
+      taken.add(item.n);
+    }
+    return items.sort((a, b) => a.n - b.n);
+  }
+
+  /** The items one chat uses. */
+  async list(chatId) {
+    const id = baseId(chatId);
+    return (await this.session(id)).filter((i) => i.chats.includes(id));
+  }
+
+  /** Create an item, or change the one with this id. Returns it with what is needed to undo. */
+  async save(chatId, { id = '', title, text }) {
+    const chat = baseId(chatId);
+    const clean = { title: title.replace(/\s+/g, ' ').trim().slice(0, 80), text: text.trim().slice(0, 4000) };
+    if (!clean.title) throw new Error('A context item needs a title.');
+    const items = await this.session(chat);
+    const old = id ? items.find((i) => i.id === id) : null;
+    if (id && !old) throw new Error('That context item no longer exists.');
+    const now = new Date().toISOString();
+    const item = old
+      ? { ...old, ...clean, updated: now }
+      : { id: randomUUID().slice(0, 8), n: Math.max(0, ...items.map((i) => i.n)) + 1, session: chat, chats: [chat], ...clean, created: now, updated: now };
+    const backup = await this.library.backup(this.#file(item.id));
+    await this.#write(item);
+    return { item, undo: { path: `${DIR}/${item.id}.json`, backup } };
+  }
+
+  /** Take an item off a chat. It is deleted once no chat uses it. */
+  async remove(chatId, id) {
+    const chat = baseId(chatId);
+    const item = (await this.session(chat)).find((i) => i.id === id);
+    if (!item) throw new Error('That context item no longer exists.');
+    const backup = await this.library.backup(this.#file(id));
+    item.chats = item.chats.filter((c) => c !== chat);
+    if (item.chats.length) await this.#write(item);
+    else await fsp.rm(this.#file(id), { force: true });
+    return { item, undo: { path: `${DIR}/${id}.json`, backup } };
+  }
+
+  /** A chat was deleted: its items go too, unless another chat uses them. */
+  async forget(chatId) {
+    if (baseId(chatId) !== chatId) return; // the original chat still uses them
+    for (const item of await this.list(chatId)) await this.remove(chatId, item.id);
+  }
+}
+
+export const describeItem = (i) => `#${i.n} ${i.title}: ${i.text}`;

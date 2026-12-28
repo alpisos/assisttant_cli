@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { describeItem } from './context.js';
 import { PREFIX, toMcp } from './mcp.js';
 import { TOOLS, validate } from './tools.js';
 
@@ -18,6 +19,18 @@ export const MODELS = {
 };
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
+/** Tokens in a conversation at which Auto-refresh gives Claude a fresh start. */
+const REFRESH_AT = 120_000;
+const REFRESH = `<app_request>
+This is from the app, not the user. This chat has become long, so from the next message on it continues in a fresh conversation. You will then see only Memory.md, the context items of this chat, your handoff note and the latest messages. Prepare for that now:
+
+1. Go through the whole conversation and compare it with the context items. Save every lasting fact, preference, decision and result that is missing, with exact names, numbers, links and file paths. Update items that are out of date and remove wrong ones. Keep related facts together in one item. Leave out what Memory.md already says and what no longer matters.
+2. Then reply with the handoff note only, in at most 200 words: what the user is working on, what is done, what is still open and what you offered or promised. The user does not see it.
+
+Only save_context and remove_context work during this step.
+</app_request>`;
+const REFRESH_TOOLS = new Set(['save_context', 'remove_context']);
+
 // Fixed text: Claude Code records it once per conversation. Anything that varies goes in the user message.
 export const SYSTEM = `You are Assistttant, a personal assistant in a desktop app on the user's own computer.
 
@@ -26,6 +39,8 @@ The app has a chat panel, where your replies appear, and a work area that shows 
 The library is a folder that holds the user's notes, images, links and documents. It syncs between their computers. Save what you make there, in sensibly named folders, unless they ask for another place. Use Markdown for notes. File names must be valid on both Windows and Linux.
 
 Use the app's tools (the ones from the assistttant server) for files, commands, the web tab, Google Drive, reminders and memory: they keep undo history and ask the user before sensitive steps. Use WebSearch and WebFetch for ordinary web reading. The Read tool only opens files that another tool result says it saved for you, such as a PDF.
+
+Each chat has numbered context items: its lasting facts, preferences, decisions and results. Save them with save_context when something is settled, usually once near the end of a task, and update an item when it changes. Do not save passing details, and do not mention it unless asked. What every chat should know goes to Memory.md with remember instead. In a long chat you may no longer see the older messages: before you say that you do not know something from this chat, or ask the user to repeat it, look for it with search_chats.
 
 Finish the whole task before you reply. If a small detail is unclear, choose the sensible option and say what you chose. Use ask_user when the choice is really the user's. The app itself asks for approval before commands, deletions and other sensitive steps, so call the tool without asking first. If the user declines a step, do not try to get the same result another way; ask or move on.
 
@@ -67,6 +82,7 @@ export function claudeEnv(base = process.env) {
   const env = { ...base };
   for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT']) delete env[k];
   env.MCP_TOOL_TIMEOUT = '86400000'; // a tool call can wait for the user's approval
+  env.CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT = '0'; // otherwise five quiet minutes, such as an approval left open, end the call
   env.MAX_MCP_OUTPUT_TOKENS = '60000';
   const extra = [path.join(os.homedir(), '.local', 'bin')];
   // Windows usually calls it "Path"; adding a second "PATH" would hide the real one.
@@ -140,8 +156,10 @@ export function repairHistory(messages) {
 export function transcript(messages, max = 60_000) {
   const lines = [];
   for (const m of messages) {
+    if (m.role !== 'user' && m.role !== 'assistant') continue; // the app's own notes
     for (const b of blocksOf(m)) {
       if (b.type === 'text' && !b.text.startsWith('<app_context>')) lines.push(`${m.role === 'user' ? 'User' : 'Assistant'}: ${b.text}`);
+      if (b.type === 'tool_result' && typeof b.content === 'string' && b.content.startsWith('The user answered: ')) lines.push(`User: ${b.content.slice(19)}`);
       if (b.type === 'tool_use') lines.push(`[Assistant used ${b.name} ${JSON.stringify(b.input).slice(0, 300)}]`);
     }
   }
@@ -167,7 +185,8 @@ class NoSession extends Error {}
 export class Agent {
   /**
    * deps: chats(), settings(), toolbox, bridge (McpBridge), claude() -> path,
-   * cwd() -> library folder, context(chat, extra) -> string, emit(event), saved(chat)
+   * cwd() -> library folder, context(extra) -> string, memory() -> string,
+   * items(chatId) -> context items, emit(event), saved(chat)
    */
   constructor(deps) {
     this.deps = deps;
@@ -200,11 +219,17 @@ export class Agent {
       repairHistory(chat.messages);
       if (!chat.title) chat.title = (text || 'Image').replace(/\s+/g, ' ').trim().slice(0, 60);
       this.#emit(chatId, { type: 'title', title: chat.title });
-      const context = await this.deps.context(chat, extra);
-      const content = [{ type: 'text', text: `<app_context>\n${context}\n</app_context>` }, ...userBlocks({ text, images })];
-      const earlier = chat.messages.length ? transcript(chat.messages) : '';
-      await this.#push(chat, { role: 'user', content });
-      await this.#loop(chat, fresh, content, earlier);
+      const start = async () => [{ type: 'text', text: `<app_context>\n${await this.deps.context(extra)}\n</app_context>` }];
+      let content = [...(await start()), ...userBlocks({ text, images })];
+      for (;;) {
+        await this.#push(chat, { role: 'user', content });
+        await this.#loop(chat, fresh, content);
+        await this.#refresh(chat, fresh);
+        if (!fresh.queue.length || fresh.abort.signal.aborted) break;
+        // Sent while the chat was being refreshed.
+        content = await start();
+        this.#takeQueue(chatId, fresh, content);
+      }
     } catch (err) {
       this.#fail(chatId, fresh, err);
     } finally {
@@ -221,10 +246,29 @@ export class Agent {
       this.deps.chats().open.set(chatId, chat);
       if (!chat.messages.length) return;
       repairHistory(chat.messages);
-      const earlier = transcript(chat.messages);
       const content = [{ type: 'text', text: 'Continue the task from where it stopped.' }];
       await this.#push(chat, { role: 'user', content });
-      await this.#loop(chat, run, content, earlier);
+      await this.#loop(chat, run, content);
+      await this.#refresh(chat, run);
+    } catch (err) {
+      this.#fail(chatId, run, err);
+    } finally {
+      await this.#end(chatId, run);
+    }
+  }
+
+  /** Refresh a chat because the user asked for it. */
+  async refresh(chatId) {
+    if (this.runs.has(chatId)) throw new Error('Wait until the task is finished.');
+    const run = this.#begin(chatId);
+    try {
+      const chat = await this.deps.chats().load(chatId);
+      this.deps.chats().open.set(chatId, chat);
+      if (!this.#resumable(chat)) {
+        this.#emit(chatId, { type: 'notice', message: 'Claude already starts fresh with your next message here.' });
+        return;
+      }
+      await this.#refresh(chat, run, true);
     } catch (err) {
       this.#fail(chatId, run, err);
     } finally {
@@ -279,16 +323,77 @@ export class Agent {
     this.#emit(chat.id, { type: 'message', message });
   }
 
+  #resumable(chat) { return Boolean(chat.session?.id && chat.session.device === this.deps.settings().deviceName); }
+
+  /** What Claude needs to know when it does not have this conversation yet: a new chat, a refreshed one, or another computer. */
+  async #opening(chat) {
+    const items = await this.deps.items(chat.id);
+    chat.session.seen = Object.fromEntries(items.map((i) => [i.id, i.updated]));
+    const memory = (await this.deps.memory()).trim();
+    const about = [
+      memory && `Memory.md, what the user asked you to remember:\n${memory.slice(0, 12_000)}`,
+      items.length && `Context items of this chat:\n${items.map(describeItem).join('\n').slice(0, 24_000)}`,
+      chat.handoff && `Your handoff note from ${chat.handoff.at.slice(0, 16)}. Later messages may have moved on from it:\n${chat.handoff.text}`,
+    ].filter(Boolean).join('\n\n');
+    const earlier = transcript(chat.messages.slice(0, -1), chat.handoff ? 24_000 : 60_000);
+    return [
+      about && `<chat_context>\n${about}\n</chat_context>`,
+      earlier && `<earlier_conversation>\nThis chat started before this session. What was said so far, without tool results. search_chats and read_chat find everything else:\n\n${earlier}\n</earlier_conversation>`,
+    ].filter(Boolean).map((text) => ({ type: 'text', text }));
+  }
+
+  /** Context items that the user, another chat or another computer changed since Claude last saw them. */
+  async #news(chat) {
+    const items = await this.deps.items(chat.id);
+    const seen = chat.session.seen ?? {};
+    const changed = items.filter((i) => seen[i.id] !== i.updated).map(describeItem);
+    const gone = Object.keys(seen).filter((id) => seen[id] && !items.some((i) => i.id === id)).length;
+    chat.session.seen = Object.fromEntries(items.map((i) => [i.id, i.updated]));
+    if (!changed.length && !gone) return [];
+    return [{ type: 'text', text: `<chat_context>\nContext items changed outside this conversation.${changed.length ? ` New or updated:\n${changed.join('\n')}` : ''}${gone ? `\nThe items are now: ${items.map((i) => `#${i.n} ${i.title}`).join(', ') || 'none'}` : ''}\n</chat_context>` }];
+  }
+
+  /**
+   * Give Claude a fresh start with the context items, a handoff note and the latest messages.
+   * It runs right after a task, while the conversation is still cached and cheap to read again.
+   * If it fails, the chat simply continues as it was.
+   */
+  async #refresh(chat, run, asked = false) {
+    const size = chat.usage?.context ?? 0;
+    const limit = this.deps.refreshAt ?? REFRESH_AT;
+    const due = asked || (this.deps.settings().autoRefresh && size >= Math.max(limit, (chat.session?.tried ?? 0) + limit / 4));
+    if (!due || run.abort.signal.aborted || !this.#resumable(chat)) return;
+    chat.session.tried = size;
+    this.#status(chat.id, run, 'Refreshing the chat');
+    run.quiet = { note: '' };
+    let note = '';
+    try {
+      await this.#process(chat, run, [...(await this.#news(chat)), { type: 'text', text: REFRESH }], true);
+      note = run.quiet.note.trim();
+      if (!note) throw new Error('Claude did not write a handoff note.');
+    } catch (err) {
+      if (asked) throw err;
+      if (!run.abort.signal.aborted) console.error('Auto-refresh did not finish:', err.message);
+      return;
+    } finally {
+      run.quiet = null;
+    }
+    const at = new Date().toISOString();
+    chat.handoff = { text: note.slice(0, 4000), at };
+    chat.session = null;
+    chat.usage.context = 0;
+    const count = (await this.deps.items(chat.id)).length;
+    await this.#push(chat, { role: 'note', at, content: `Refreshed. Claude continues with ${count} context item${count === 1 ? '' : 's'} and the latest messages. Everything above stays searchable.` });
+    this.#emit(chat.id, { type: 'usage', usage: chat.usage });
+  }
+
   /** One Claude Code conversation turn, plus any messages queued meanwhile. */
-  async #loop(chat, run, content, earlier) {
+  async #loop(chat, run, message) {
     const device = this.deps.settings().deviceName;
-    let resume = Boolean(chat.session?.id && chat.session.device === device);
+    let resume = this.#resumable(chat);
     for (let attempt = 0; ; attempt++) {
-      if (!resume) {
-        chat.session = { id: randomUUID(), device };
-        // Claude Code does not have this conversation, so give it the story so far.
-        if (earlier) content = [{ type: 'text', text: `<earlier_conversation>\nThis chat started before this session. What was said so far:\n\n${earlier}\n</earlier_conversation>` }, ...content];
-      }
+      if (!resume) chat.session = { id: randomUUID(), device };
+      const content = [...(resume ? await this.#news(chat) : await this.#opening(chat)), ...message];
       try {
         await this.#process(chat, run, content, resume);
         return;
@@ -307,6 +412,7 @@ export class Agent {
     if (!found || !found.length) throw new Error('Claude Code was not found. Install it, or set its location in Settings.');
     const [exe, ...pre] = Array.isArray(found) ? found : [found];
     const mcp = this.deps.bridge.open((name, args) => this.#call(chat, run, name, args));
+    run.cost = 0; // Claude Code counts from zero in each process
     const args = claudeArgs({ model, effort, sessionId: chat.session.id, resume, mcpConfig: mcp.config });
 
     return /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
@@ -333,9 +439,14 @@ export class Agent {
           run.partial = '';
           const blocks = normalize(event.message?.content ?? []);
           for (const b of blocks) if (b.type === 'tool_use') run.pending.push(b);
+          if (run.quiet) {
+            run.quiet.note = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n') || run.quiet.note;
+            return;
+          }
           this.#context(chat, event.message?.usage);
           if (blocks.length) await this.#push(chat, { role: 'assistant', content: blocks });
         } else if (event.type === 'user' && !event.parent_tool_use_id) {
+          if (run.quiet) return;
           const blocks = normalize(Array.isArray(event.message?.content) ? event.message.content : []).filter((b) => b.type === 'tool_result');
           if (!blocks.length) return;
           for (const b of blocks) {
@@ -365,8 +476,8 @@ export class Agent {
             child.stdin.end();
             return;
           }
-          if (event.stop_reason === 'max_tokens') this.#emit(chat.id, { type: 'notice', message: 'The reply reached its length limit. Send "continue" to go on.' });
-          if (run.queue.length && !run.abort.signal.aborted) {
+          if (event.stop_reason === 'max_tokens' && !run.quiet) this.#emit(chat.id, { type: 'notice', message: 'The reply reached its length limit. Send "continue" to go on.' });
+          if (run.queue.length && !run.quiet && !run.abort.signal.aborted) {
             const blocks = [];
             this.#takeQueue(chat.id, run, blocks);
             await this.#push(chat, { role: 'user', content: blocks });
@@ -415,6 +526,7 @@ export class Agent {
   #ranHere(run, id) { return run.ran?.has(id); }
 
   #live(chat, run, event) {
+    if (run.quiet) return;
     if (event.type === 'message_start') {
       run.partial = '';
       this.#status(chat.id, run, 'Thinking');
@@ -469,6 +581,12 @@ export class Agent {
     const result = { type: 'tool_result', tool_use_id: id };
     const problem = validate(name, input);
     let content;
+    if (run.quiet) {
+      const out = problem || !REFRESH_TOOLS.has(name)
+        ? { content: problem || 'Only save_context and remove_context work during this step.', isError: true }
+        : await this.deps.toolbox.run(name, input, { chatId: chat.id }).catch((err) => ({ content: err.message, isError: true }));
+      return { content: toMcp(out.content), isError: Boolean(out.isError) };
+    }
     if (run.abort.signal.aborted) {
       Object.assign(result, { is_error: true, content: 'Not run: the user stopped the task.' });
     } else if (problem) {
@@ -479,6 +597,7 @@ export class Agent {
       try {
         const out = await this.deps.toolbox.run(name, input, {
           chatId: chat.id,
+          seen: (item) => { (chat.session.seen ??= {})[item.id] = item.updated; },
           signal: run.abort.signal,
           output: (text) => this.#emit(chat.id, { type: 'tool-output', id, text }),
           approve: (request) => this.#approve(chat, run, request),

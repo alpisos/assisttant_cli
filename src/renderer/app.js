@@ -1,5 +1,6 @@
 import { $, ago, ask, attempt, call, closePopup, h, menu, overlayOpen, palette, setOverlayListener, toast } from './util.js';
 import { attach, C, initChat, mountWork, newChat, onAgent, openChat, renderWork, showHistory } from './chat.js';
+import { ContextTab } from './context.js';
 import { DocTab, FilesTab } from './files.js';
 import { makeHelpTab, startTour } from './help.js';
 
@@ -50,6 +51,7 @@ const app = {
   openSettings: () => show(settingsTab),
   change,
   openFile(path, edit) { show(tabs.find((t) => t.path === path) ?? new DocTab(app, path, edit)); },
+  openContext(id, title) { show(tabs.find((t) => t.chatId === id) ?? new ContextTab(id, title || 'New chat')); },
   openFileName: () => active?.path ?? '',
   async newNote(folder = 'Notes') {
     const rel = await attempt(() => call('newFile', folder, `Note ${new Date().toLocaleDateString('sv')}.md`));
@@ -122,7 +124,7 @@ addEventListener('resize', layoutWeb);
 
 // ---------------------------------------------------------------- settings tab
 
-const SHORTCUTS = [['F1', 'Help and questions'], ['Ctrl+Shift+P', 'Commands and files'], ['Ctrl+T', 'New chat'], ['Ctrl+H', 'Chat history'], ['Ctrl+N', 'New note'], ['Ctrl+Shift+V', 'Save clipboard to library'], ['Ctrl+1 to 9', 'Switch tab'], ['Ctrl+W', 'Close tab'], ['Ctrl+L', 'Go to chat box'], ['Ctrl+,', 'Settings'], ['Ctrl+S', 'Save file'], ['Esc', 'Stop the task']];
+const SHORTCUTS = [['F1', 'Help and questions'], ['Ctrl+Shift+P', 'Commands and files'], ['Ctrl+T', 'New chat'], ['Ctrl+H', 'Search all chats'], ['Ctrl+N', 'New note'], ['Ctrl+Shift+V', 'Save clipboard to library'], ['Ctrl+1 to 9', 'Switch tab'], ['Ctrl+W', 'Close tab'], ['Ctrl+L', 'Go to chat box'], ['Ctrl+,', 'Settings'], ['Ctrl+S', 'Save file'], ['Esc', 'Stop the task']];
 
 const settingsTab = {
   title: 'Settings',
@@ -155,6 +157,8 @@ const settingsTab = {
       row('Model', select('model', Object.entries(models))),
       row('Effort', select('effort', efforts.map((e) => [e, EFFORT_NAMES[e]]))),
       h('p', {}, 'Higher effort thinks longer and uses more of your plan.'),
+      row('Long chats', toggle('autoRefresh', 'Auto-refresh')),
+      h('p', {}, 'When a chat gets long, Claude continues with its context items and latest messages. Nothing is deleted, and this uses less of your plan.'),
       row('Approvals', select('permissions', [['ask', 'Ask before risky steps'], ['trust', 'Never ask']])),
       h('p', {}, settings.permissions === 'ask'
         ? 'Assistttant asks before running commands, deleting, reaching files outside the library, or clicking and typing on websites.'
@@ -274,7 +278,8 @@ function tour() {
 // ---------------------------------------------------------------- commands
 
 const COMMANDS = [
-  ['New chat', newChat, 'Ctrl+T'], ['Chat history', () => setTimeout(showHistory), 'Ctrl+H'], ['New note', () => app.newNote(), 'Ctrl+N'],
+  ['New chat', newChat, 'Ctrl+T'], ['Search all chats', () => setTimeout(showHistory), 'Ctrl+H'],
+  ['Open context of this chat', () => (C.id ? app.openContext(C.id, C.title) : toast('Send a message first. The context belongs to a chat.'))], ['New note', () => app.newNote(), 'Ctrl+N'],
   ['Save clipboard to library', () => filesTab.capture(), 'Ctrl+Shift+V'], ['Open Work', () => show(workTab), 'Ctrl+1'], ['Open Files', () => show(filesTab), 'Ctrl+2'],
   ['Open Web', () => show(webTab), 'Ctrl+3'], ['Open memory', () => openMemory()], ['Sync now', () => call('syncNow')], ['Settings', () => show(settingsTab), 'Ctrl+,'],
   ['Help and questions', () => show(helpTab), 'F1'], ['Take the tour', () => setTimeout(tour)],

@@ -22,6 +22,34 @@ async function readJson(file) {
 }
 
 /**
+ * Lower case without accents, one character for one, so positions still match the original:
+ * "kadikoy" finds "Kadıköy".
+ */
+export const fold = (s) => s.replace(/[^\x00-\x7f]/g, (c) => (c === 'ı' ? 'i' : c.normalize('NFKD')[0])).toLowerCase();
+
+const LOOKUPS = new Set(['search_chats', 'read_chat']);
+const plain = (content) => (typeof content === 'string' ? content : Array.isArray(content) ? content.filter((c) => c?.type === 'text').map((c) => c.text).join('\n') : '');
+
+/** What a chat says, as { i: message number, who, text }. `tools` adds tool calls and their results. */
+function linesOf(messages, tools = false) {
+  const out = [];
+  const lookups = new Set(); // earlier searches would only find themselves
+  const asked = new Map(); // the chat shows an answer together with its question
+  for (const [i, m] of messages.entries()) {
+    if (m.role !== 'user' && m.role !== 'assistant') continue;
+    for (const b of typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : m.content ?? []) {
+      if (b.type === 'text' && b.text && !b.text.startsWith('<app_context>')) out.push({ i, who: m.role === 'user' ? 'User' : 'Assistant', text: b.text });
+      if (b.type === 'tool_use' && b.name === 'ask_user') { asked.set(b.id, i); out.push({ i, who: 'Assistant', text: String(b.input?.question ?? '') }); continue; }
+      if (b.type === 'tool_result' && asked.has(b.tool_use_id)) { out.push({ i: asked.get(b.tool_use_id), who: 'User', text: plain(b.content).replace(/^The user answered: /, '') }); continue; }
+      if (!tools) continue;
+      if (b.type === 'tool_use') { if (LOOKUPS.has(b.name)) lookups.add(b.id); else out.push({ i, who: `Assistant used ${b.name}`, text: JSON.stringify(b.input) }); }
+      if (b.type === 'tool_result' && !lookups.has(b.tool_use_id) && plain(b.content)) out.push({ i, who: 'Result', text: plain(b.content) });
+    }
+  }
+  return out;
+}
+
+/**
  * One JSON file per chat inside the library, so chats sync like any other file.
  * Pictures are separate files named after their content, so the same picture is
  * stored and synced once and a chat file stays small however many it shows.
@@ -137,6 +165,42 @@ export class ChatStore {
       .sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
   }
 
+  /**
+   * Messages that contain every word of the query, newest first. `only` limits it to one chat,
+   * `tools` also looks through tool calls and results.
+   */
+  async search(query, { only = '', tools = false, limit = 40 } = {}) {
+    const words = fold(query).split(/\s+/).filter(Boolean);
+    if (!words.length) return [];
+    const longest = words.reduce((a, b) => (b.length > a.length ? b : a));
+    const hits = [];
+    const { entries } = await this.#entries();
+    for (const e of entries.sort((a, b) => String(b.updated).localeCompare(String(a.updated)))) {
+      if (only && e.id !== only) continue;
+      const lines = tools ? linesOf((await this.load(e.id)).messages, true) : e.lines;
+      let left = only ? limit : 8; // one long chat must not hide the others
+      for (let k = lines.length - 1; k >= 0 && left && hits.length < limit; k--) {
+        const { i, who, text } = lines[k];
+        const folded = fold(text);
+        if (!words.every((w) => folded.includes(w))) continue;
+        const at = folded.indexOf(longest);
+        const from = Math.max(0, at - 16); // the list has room for little more than the match
+        const part = text.slice(from, at + 150).replace(/[*`#]+/g, '').replace(/\s+/g, ' ').trim();
+        hits.push({ chat: e.id, title: e.title, updated: e.updated, i, who, text: `${from ? '...' : ''}${part}${at + 150 < text.length ? '...' : ''}` });
+        left--;
+      }
+    }
+    return hits;
+  }
+
+  /** Part of a saved chat, for the assistant to read. */
+  async read(id, from, count) {
+    const { title, messages } = await this.load(id);
+    const lines = linesOf(messages, true).filter((l) => l.i >= from && l.i < from + count);
+    const max = count === 1 ? 24_000 : 1500;
+    return { title, total: messages.length, lines: lines.map((l) => ({ ...l, text: l.text.length > max ? `${l.text.slice(0, max)} [cut]` : l.text })) };
+  }
+
   /** What the list needs to know about each chat, read again only when its file changed. */
   async #entries() {
     const entries = [];
@@ -153,7 +217,7 @@ export class ChatStore {
         const images = chatImages(chat);
         entry = {
           id, mtime: stat.mtimeMs, title: chat.title || 'New chat', updated: chat.updated, device: chat.device,
-          heavy: images.some(isInline), pictures: new Set(images.map((b) => b.source?.file).filter(Boolean)),
+          lines: linesOf(chat.messages ?? []), heavy: images.some(isInline), pictures: new Set(images.map((b) => b.source?.file).filter(Boolean)),
         };
         this.index.set(id, entry);
       }

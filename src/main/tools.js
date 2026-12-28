@@ -3,6 +3,7 @@ import dns from 'node:dns/promises';
 import fsp from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
+import { describeItem } from './context.js';
 import { extOf, kindOf, looksBinary, safeName } from './library.js';
 
 const str = (description) => ({ type: 'string', description });
@@ -65,6 +66,21 @@ export const TOOLS = [
   }, ['command', 'purpose']),
   tool('open_in_app', 'Show a library file to the user in a Assistttant tab.', { path: str(PATH) }, ['path']),
   tool('remember', 'Save a lasting fact or preference about the user to Memory.md, which later chats read. Only for things the user told you and would want kept.', { fact: str('One short sentence') }, ['fact']),
+  tool('save_context', 'Save a lasting fact, preference, decision or result of this chat as a numbered context item, or update an existing item by its number. Items stay in view when older messages no longer are. When something changes, update its item instead of adding a second one. Keep related facts together and each item short, with exact names, numbers, links and paths.', {
+    title: str('A few words that say what it is about'),
+    text: str('What to keep, usually one to three sentences'),
+    number: { type: 'integer', description: 'The item to update. Leave out to add a new one.' },
+  }, ['title', 'text']),
+  tool('remove_context', 'Remove a context item that is wrong or no longer matters.', { number: { type: 'integer', description: 'The number of the item' } }, ['number']),
+  tool('search_chats', 'Search the saved messages of this chat, including tool results and messages you can no longer see. Finds messages that contain every word. Use read_chat to read around a match.', {
+    query: str('One or a few words that would appear together'),
+    everywhere: { type: 'boolean', description: 'Search all chats instead. Only when the user refers to something from another chat.' },
+  }, ['query']),
+  tool('read_chat', 'Read saved messages by number, as found with search_chats.', {
+    message: { type: 'integer', description: 'The first message to read' },
+    count: { type: 'integer', description: 'How many messages. Default 6, maximum 30. With 1, long results are shown in full.' },
+    chat: str('Chat id from search_chats. Leave out for this chat.'),
+  }, ['message']),
   tool('reminders', 'Set, list or cancel reminders. A reminder shows as a desktop notification while Assistttant is running.', {
     action: { type: 'string', enum: ['set', 'list', 'cancel'] },
     text: str('For set: what to be reminded of'),
@@ -180,7 +196,7 @@ const IMAGE_TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', g
 
 export class Toolbox {
   /**
-   * deps: library(), google, browser, reminders, trash(abs), shrinkImage(buffer) -> {data, mediaType},
+   * deps: library(), chats(), context(), google, browser, reminders, trash(abs), shrinkImage(buffer) -> {data, mediaType},
    * openFile(rel), libraryChanged(), fetch
    */
   constructor(deps) { this.deps = { fetch: globalThis.fetch, ...deps }; }
@@ -372,6 +388,40 @@ export class Toolbox {
     });
     const undo = await this.#save(r, `${old.trimEnd()}\n${old.trimEnd().includes('\n- ') ? '' : '\n'}- ${fact.replace(/\s+/g, ' ').trim()}\n`);
     return { content: 'Remembered.', undo };
+  }
+
+  async #item(ctx, number) {
+    const items = await this.deps.context().list(ctx.chatId);
+    const item = items.find((i) => i.n === number);
+    if (!item) throw new Error(items.length ? `There is no item #${number}. The items are: ${items.map((i) => `#${i.n} ${i.title}`).join(', ')}` : 'This chat has no context items yet.');
+    return item;
+  }
+
+  async save_context({ title, text, number }, ctx) {
+    const id = number === undefined ? '' : (await this.#item(ctx, number)).id;
+    const { item, undo } = await this.deps.context().save(ctx.chatId, { id, title, text });
+    ctx.seen?.(item);
+    this.deps.libraryChanged();
+    return { content: `${id ? 'Updated' : 'Saved'} ${describeItem(item)}`, undo };
+  }
+
+  async remove_context({ number }, ctx) {
+    const { item, undo } = await this.deps.context().remove(ctx.chatId, (await this.#item(ctx, number)).id);
+    ctx.seen?.({ ...item, updated: null });
+    this.deps.libraryChanged();
+    return { content: `Removed #${item.n} ${item.title}`, undo };
+  }
+
+  async search_chats({ query, everywhere = false }, ctx) {
+    const hits = await this.deps.chats().search(query, everywhere ? {} : { only: ctx.chatId, tools: true });
+    return hits.map((h) => `${everywhere ? `chat ${h.chat} "${h.title}", ` : ''}message ${h.i}, ${h.who}: ${h.text}`).join('\n') || 'No matches. Try fewer or other words.';
+  }
+
+  async read_chat({ message, count = 6, chat = '' }, ctx) {
+    const from = Math.max(0, message);
+    const r = await this.deps.chats().read(chat || ctx.chatId, from, Math.min(30, Math.max(1, count)));
+    const lines = r.lines.map((l) => `[${l.i}] ${l.who}: ${l.text}`).join('\n\n');
+    return `"${r.title}", messages 0 to ${r.total - 1}\n\n${clip(lines, 30_000) || 'Nothing to read here.'}`;
   }
 
   async reminders({ action, text, at, id }) {

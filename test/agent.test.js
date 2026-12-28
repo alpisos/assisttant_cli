@@ -6,6 +6,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Agent, claudeArgs, claudeEnv, normalize, repairHistory, SYSTEM, toolName, transcript } from '../src/main/agent.js';
 import { ChatStore, Reminders } from '../src/main/chats.js';
+import { ContextItems } from '../src/main/context.js';
 import { Library } from '../src/main/library.js';
 import { McpBridge } from '../src/main/mcp.js';
 import { isPrivateHost, runShell, Toolbox, TOOLS, validate } from '../src/main/tools.js';
@@ -23,18 +24,20 @@ async function setup(t, script, { permissions = 'ask', onEvent = () => {}, devic
   await bridge.start();
   t.after(() => { bridge.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   const chats = new ChatStore(library);
+  const context = new ContextItems(library);
   const events = [];
   const trashed = [];
   const toolbox = new Toolbox({
-    library: () => library, reminders: new Reminders(library), libraryChanged() {}, openFile() {}, google: {}, browser: {},
+    library: () => library, chats: () => chats, context: () => context, reminders: new Reminders(library), libraryChanged() {}, openFile() {}, google: {}, browser: {},
     shrinkImage: (b) => ({ data: b, mediaType: 'image/png' }),
     trash: async (abs) => { trashed.push(abs); fs.rmSync(abs, { recursive: true }); },
   });
-  const settings = { model: 'claude-opus-5-6', effort: 'medium', permissions, deviceName: device, claudePath: '' };
+  const settings = { model: 'claude-opus-5-6', effort: 'medium', permissions, deviceName: device, claudePath: '', autoRefresh: false };
   const agent = new Agent({
     chats: () => chats, settings: () => settings, toolbox, bridge,
     claude: () => [process.execPath, FAKE], cwd: () => library.root,
-    context: async () => 'Time: now', saved() {},
+    context: async () => 'Time: now', saved() {}, refreshAt: 1000, // the fake reports 1060 tokens
+    items: (chatId) => context.list(chatId), memory: async () => 'Likes tea',
     emit: (e) => { events.push(e); onEvent(e, agent, id); },
   });
   const chat = chats.create(device);
@@ -42,7 +45,7 @@ async function setup(t, script, { permissions = 'ask', onEvent = () => {}, devic
   await chats.save(chat);
   const entries = () => (fs.existsSync(files.log) ? fs.readFileSync(files.log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   return {
-    agent, chats, id, events, library, trashed, settings, files,
+    agent, chats, context, id, events, library, trashed, settings, files,
     load: () => chats.load(id),
     log: entries,
     runs: () => entries().filter((e) => e.kind === 'args').map((e) => e.args),
@@ -259,6 +262,7 @@ test('helpers: names, stored shape, history repair, transcript, arguments, envir
   assert.equal(env.ANTHROPIC_API_KEY, undefined);
   assert.equal(env.ANTHROPIC_AUTH_TOKEN, undefined);
   assert.equal(env.HOME, '/h');
+  assert.equal(env.CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT, '0', 'an approval can stay open for as long as it takes');
 });
 
 test('schemas and network checks', async () => {
@@ -292,6 +296,103 @@ test('commands time out and do not see API keys', async () => {
   assert.match(r.output, /key=\./);
   assert.match(r.output, /ünï/);
   assert.equal((await runShell(win ? 'Start-Sleep 20' : 'sleep 20', { cwd: os.tmpdir(), timeout: 700 })).timedOut, true);
+});
+
+test('context items: saved by number, shown to a new conversation, and later only what changed elsewhere', async (t) => {
+  const s = await setup(t, [
+    [{ tool: 'save_context', input: { title: 'Size', text: 'Waist 89 cm' } }, { tool: 'save_context', input: { title: 'Size', text: 'Waist 86 cm', number: 1 } },
+      { tool: 'save_context', input: { title: 'x', text: 'y', number: 9 } }, { text: 'one' }],
+    [{ text: 'two' }], [{ text: 'three' }], [{ text: 'four' }],
+  ]);
+  await s.agent.send(s.id, { text: 'first' });
+  assert.match(text(s.inputs()[0]), /<chat_context>\nMemory\.md[^]*Likes tea/);
+  assert.match(text(s.mcp()[1].result.content), /Updated #1 Size: Waist 86 cm/);
+  assert.match(text(s.mcp()[2].result.content), /no item #9[^]*#1 Size/);
+  await s.agent.send(s.id, { text: 'second' });
+  assert.doesNotMatch(text(s.inputs()[1]), /chat_context/, 'Claude saved these itself, so nothing is repeated');
+
+  const [item] = await s.context.list(s.id);
+  await new Promise((ok) => setTimeout(ok, 5));
+  await s.context.save(s.id, { id: item.id, title: 'Size', text: 'Waist 80 cm' }); // the user edits it by hand
+  await s.agent.send(s.id, { text: 'third' });
+  assert.match(text(s.inputs()[2]), /changed outside[^]*#1 Size: Waist 80 cm/);
+
+  fs.writeFileSync(s.files.sessions, ''); // another computer
+  await s.agent.send(s.id, { text: 'fourth' });
+  assert.match(text(s.inputs().at(-1)), /Likes tea[^]*#1 Size: Waist 80 cm[^]*earlier_conversation[^]*Assistant: three/);
+  assert.doesNotMatch(JSON.stringify((await s.load()).messages), /chat_context/, 'not stored in the chat');
+});
+
+test('Auto-refresh: saves items and a note, then continues in a new conversation', async (t) => {
+  const s = await setup(t, [
+    [{ text: 'Bought the boots.' }],
+    [{ tool: 'run_command', input: { command: 'echo no', purpose: 'x' } }, { tool: 'save_context', input: { title: 'Boots', text: 'Bought, size 42' } }, { text: 'HANDOFF: looking for a belt.' }],
+    [{ text: 'Here is a belt.' }], [{ text: 'second note' }],
+  ], { permissions: 'trust' });
+  s.settings.autoRefresh = true;
+  await s.agent.send(s.id, { text: 'buy boots' });
+  assert.deepEqual(s.errors(), []);
+  assert.equal(s.runs().length, 2);
+  assert.ok(s.runs()[1].includes('--resume'), 'asked while the conversation is still cached');
+  assert.equal(s.mcp()[0].result.isError, true, 'nothing else can happen during a refresh');
+  let chat = await s.load();
+  assert.equal(chat.session, null);
+  assert.equal(chat.messages.length, 3);
+  assert.match(chat.messages[2].content, /1 context item and/);
+  assert.doesNotMatch(JSON.stringify([chat.messages, s.events.filter((e) => e.type !== 'usage')]), /HANDOFF|app_request/, 'the step itself does not show');
+
+  await s.agent.send(s.id, { text: 'and a belt' });
+  assert.ok(s.runs()[2].includes('--session-id'));
+  const sent = text(s.inputs()[2]);
+  assert.match(sent, /Likes tea[^]*#1 Boots: Bought, size 42[^]*HANDOFF: looking for a belt[^]*User: buy boots[^]*Assistant: Bought the boots/);
+  assert.doesNotMatch(sent, /Refreshed\. Claude/);
+  chat = await s.load();
+  assert.equal(chat.messages.filter((m) => m.role === 'note').length, 2, 'the long chat was refreshed again');
+});
+
+test('Auto-refresh: a message sent meanwhile is answered afterwards, and a failure changes nothing', async (t) => {
+  const s = await setup(t, [[{ text: 'one' }], [{ slow: 'note note', delay: 30 }], [{ text: 'two' }], [{ error: "You've hit your limit" }], [{ text: 'three' }]], {
+    onEvent: (e, agent, id) => { if (e.status === 'Refreshing the chat' && !s.sent) { s.sent = true; agent.send(id, { text: 'one more thing' }); } },
+  });
+  s.settings.autoRefresh = true;
+  await s.agent.send(s.id, { text: 'go' });
+  assert.deepEqual(s.errors(), []);
+  assert.match(text(s.inputs()[2]), /note note[^]*one more thing/);
+  assert.doesNotMatch(text(s.inputs()[1]), /one more thing/);
+  let chat = await s.load();
+  assert.deepEqual(chat.messages.filter((m) => m.role === 'assistant').map((m) => m.content[0].text), ['one', 'two']);
+  assert.deepEqual(s.events.at(-1).unsent, []);
+  assert.ok(chat.session.id, 'the second refresh hit the limit, so the conversation stays');
+  await s.agent.send(s.id, { text: 'next' });
+  assert.ok(s.runs().at(-1).includes('--resume'));
+  assert.equal(s.runs().length, 5, 'not tried again until the chat has grown');
+  chat = await s.load();
+  assert.equal(chat.messages.at(-1).content[0].text, 'three');
+});
+
+test('refresh by hand works with Auto-refresh off', async (t) => {
+  const s = await setup(t, [[{ text: 'one' }], [{ text: 'note' }]]);
+  await s.agent.send(s.id, { text: 'go' });
+  assert.equal(s.runs().length, 1);
+  await s.agent.refresh(s.id);
+  assert.equal((await s.load()).handoff.text, 'note');
+  await s.agent.refresh(s.id);
+  assert.equal(s.runs().length, 2);
+  assert.match(s.events.findLast((e) => e.type === 'notice').message, /already starts fresh/);
+});
+
+test('the assistant can find and read what is no longer in view', async (t) => {
+  const s = await setup(t, [
+    [{ builtin: 'WebSearch', input: { query: 'boots' }, result: `Black boots https://shop.example/42 ${'x'.repeat(3000)} END` }, { text: 'Found some.' }],
+    [{ tool: 'search_chats', input: { query: 'BOOTS shop' } }, { tool: 'read_chat', input: { message: 2, count: 1 } }, { tool: 'read_chat', input: { message: 0 } }, { tool: 'search_chats', input: { query: 'boots shop' } }, { text: 'ok' }],
+  ]);
+  await s.agent.send(s.id, { text: 'find shoes' });
+  await s.agent.send(s.id, { text: 'which link was it?' });
+  const [found, one, some, again] = s.mcp().map((m) => text(m.result.content));
+  assert.match(found, /^message 2, Result: Black boots https:\/\/shop\.example\/42/);
+  assert.match(one, /END/);
+  assert.match(some, /\[0\] User: find shoes[^]*\[cut\][^]*Found some/);
+  assert.equal(again, found, 'earlier searches do not find themselves');
 });
 
 test('Claude Code keeps the whole PATH, whatever its letter case', () => {

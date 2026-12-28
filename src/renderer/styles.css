@@ -97,6 +97,16 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 5px minmax(0, var(--
 .msg.error { color: var(--red); }
 .msg.notice { color: var(--dim); }
 .msg.asked { color: var(--dim); }
+.msg.found { outline: 1px solid var(--yellow); outline-offset: 6px; border-radius: 2px; }
+
+/* context items */
+.context .card { border: 1px solid var(--line); border-radius: 6px; margin: 0 0 12px; padding: 8px 12px; background: var(--raised); }
+.context .card:focus-within { border-color: var(--blue); }
+.context .card-head { display: flex; gap: 10px; align-items: baseline; }
+.context .number { color: var(--cyan); flex: none; }
+.context .card input, .context .card textarea { flex: 1; width: 100%; min-width: 0; border: 0; outline: 0; background: none; padding: 2px 0; color: inherit; font: inherit; }
+.context .card input { color: var(--bright); font-weight: 600; }
+.context .card textarea { resize: none; field-sizing: content; line-height: 1.5; }
 #busy { color: var(--yellow); margin-bottom: 12px; }
 #busy::before { content: '⠋'; display: inline-block; width: 1.6ch; animation: spin .8s steps(1) infinite; }
 @keyframes spin { 0% { content: '⠋'; } 12% { content: '⠙'; } 25% { content: '⠹'; } 37% { content: '⠸'; } 50% { content: '⠼'; } 62% { content: '⠴'; } 75% { content: '⠦'; } 87% { content: '⠇'; } }

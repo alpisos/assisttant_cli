@@ -11,6 +11,7 @@ import { Agent, claudeStatus, EFFORTS, findClaude, MODELS } from './agent.js';
 import { McpBridge } from './mcp.js';
 import { Browser } from './browser.js';
 import { ChatStore, Reminders } from './chats.js';
+import { ContextItems } from './context.js';
 import { DriveBackend, Google } from './google.js';
 import { extOf, Library, looksBinary, safeName } from './library.js';
 import { Secrets, Settings } from './settings.js';
@@ -29,7 +30,7 @@ if (!app.requestSingleInstanceLock()) app.exit();
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'library', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 
-let win; let tray; let settings; let secrets; let library; let chats; let reminders; let google; let browser; let agent; let engine; let backend;
+let win; let tray; let settings; let secrets; let library; let chats; let context; let reminders; let google; let browser; let agent; let engine; let backend;
 let quitting = false;
 
 const emit = (event) => { if (win && !win.isDestroyed()) win.webContents.send('event', event); };
@@ -129,7 +130,7 @@ function shrinkImage(buf) {
   return { data: image.toJPEG(82), mediaType: 'image/jpeg' };
 }
 
-async function contextFor(chat, { openFile = '' } = {}) {
+async function contextFor({ openFile = '' } = {}) {
   const now = new Date();
   const lines = [
     `Time: ${now.toLocaleString('en-GB', { dateStyle: 'full', timeStyle: 'short' })} (${Intl.DateTimeFormat().resolvedOptions().timeZone})`,
@@ -137,10 +138,6 @@ async function contextFor(chat, { openFile = '' } = {}) {
     `Library folder: ${library.root}`,
   ];
   if (openFile) lines.push(`File open in the app: ${openFile}`);
-  if (!chat.messages.length) {
-    const memory = await fsp.readFile(path.join(library.root, 'Memory.md'), 'utf8').catch(() => '');
-    if (memory.trim()) lines.push(`Memory.md, what the user asked you to remember:\n${memory.slice(0, 12_000)}`);
-  }
   return lines.join('\n');
 }
 
@@ -260,7 +257,19 @@ const api = {
     return { ...chat, run: agent.state(id) };
   },
   renameChat: async (id, title) => { await chats.rename(id, title); touch(); },
-  deleteChat: async (id) => { await chats.remove(id); touch(); },
+  deleteChat: async (id) => { await chats.remove(id); await context.forget(id); touch(); },
+  searchChats: (query) => chats.search(query),
+  refreshChat: (id) => agent.refresh(id),
+  // context items
+  context: (id) => context.list(id),
+  saveContext: async (id, { id: itemId = '', title, text, updated }) => {
+    const now = itemId && (await context.list(id)).find((i) => i.id === itemId);
+    if (now && now.updated !== updated) return { conflict: true, item: now };
+    const { item } = await context.save(id, { id: itemId, title, text });
+    touch();
+    return { item };
+  },
+  removeContext: async (id, itemId) => { await context.remove(id, itemId); touch(); },
   send: sendMessage,
   stop: (id) => agent.stop(id),
   retry: (id) => { agent.retry(id).catch((err) => emit({ type: 'toast', message: err.message })); },
@@ -553,13 +562,14 @@ app.whenReady().then(async () => {
     library = new Library(fallback, path.join(data, 'history'));
   }
   chats = new ChatStore(library);
+  context = new ContextItems(library);
   reminders = new Reminders(library);
   google = new Google({ secrets, openExternal: (url) => shell.openExternal(url) });
   protocol.handle('library', serveLibrary);
   createWindow();
   browser = new Browser({ window: win, library: () => library, emit, isRunning: (id) => agent.isRunning(id), libraryChanged });
   const toolbox = new Toolbox({
-    library: () => library, google, browser, reminders, shrinkImage, libraryChanged,
+    library: () => library, chats: () => chats, context: () => context, google, browser, reminders, shrinkImage, libraryChanged,
     trash: (abs) => shell.trashItem(abs),
     openFile: (rel) => emit({ type: 'open-file', path: rel }),
   });
@@ -567,6 +577,7 @@ app.whenReady().then(async () => {
   await bridge.start();
   agent = new Agent({
     chats: () => chats, settings: () => settings.all(), toolbox, context: contextFor, emit: onAgentEvent,
+    items: (id) => context.list(id), memory: () => fsp.readFile(path.join(library.root, 'Memory.md'), 'utf8').catch(() => ''),
     bridge, claude: (custom) => findClaude(custom), cwd: () => library.root,
     saved: () => { emit({ type: 'chats', changed: [] }); touch(); },
   });
