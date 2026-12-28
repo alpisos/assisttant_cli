@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { isPicture } from './chats.js';
 
 const SKIP_NAMES = new Set(['node_modules', '.git', '.DS_Store', 'Thumbs.db', 'desktop.ini']);
 const MAX_BYTES = 200 * 1024 * 1024;
@@ -118,11 +119,13 @@ export function conflictName(rel, device, when = new Date()) {
  * ways and simultaneous edits keep both copies.
  */
 export class SyncEngine {
-  constructor({ library, stateFile, device, isBusy = (_rel) => false, platform = process.platform }) {
+  /** pictureUse(chats that are going away) -> (path) => is a chat here still showing this picture? */
+  constructor({ library, stateFile, device, isBusy = (_rel) => false, pictureUse = async (_leaving) => (_rel) => true, platform = process.platform }) {
     this.library = library;
     this.stateFile = stateFile;
     this.device = device;
     this.isBusy = isBusy;
+    this.pictureUse = pictureUse;
     this.platform = platform;
     this.running = null;
   }
@@ -184,8 +187,16 @@ export class SyncEngine {
       else plan.push({ rel, action });
     }
 
-    const deletions = plan.filter((p) => p.action.startsWith('delete')).length;
-    const known = Object.keys(state.base).length;
+    // Chats share pictures. One that a chat here still shows is put back instead of deleted.
+    const pictures = plan.filter((p) => p.action.startsWith('delete') && isPicture(p.rel));
+    if (pictures.length) {
+      const inUse = await this.pictureUse(new Set(plan.filter((p) => p.action === 'delete-local').map((p) => p.rel)));
+      for (const p of pictures) if (inUse(p.rel)) p.action = p.action === 'delete-local' ? 'upload' : 'download';
+    }
+
+    // The pictures still to be deleted belong to no chat, so deleting one long chat is not a mass deletion.
+    const deletions = plan.filter((p) => p.action.startsWith('delete') && !isPicture(p.rel)).length;
+    const known = Object.keys(state.base).filter((rel) => !isPicture(rel)).length;
     if (!allowMassDelete && deletions > 10 && deletions > known / 2) {
       await this.#save(state);
       return { blocked: 'mass-delete', deletions, problems, uploaded: 0, downloaded: 0, deleted: 0, conflicts: [], changedLocally: [] };

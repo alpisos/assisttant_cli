@@ -154,6 +154,38 @@ test('a missing library or a mass deletion stops the sync', async (t) => {
   await assert.rejects(a.sync(), /not available/);
 });
 
+test('pictures: one still shown by a chat is kept, and deleting a long chat is not a mass deletion', async (t) => {
+  const { a, b, shared } = rig(t, 'folder');
+  const picture = (i) => `.assistttant/pictures/${String(i).padStart(64, '0')}.png`;
+  for (let i = 0; i < 30; i++) a.put(picture(i), `picture ${i}`);
+  for (let i = 0; i < 3; i++) a.put(`note${i}.md`, 'x');
+  a.put('.assistttant/chats/long.json', '{}');
+  await a.sync(); await b.sync();
+
+  a.engine.pictureUse = async () => () => false;
+  let leaving;
+  b.engine.pictureUse = async (set) => { leaving = set; return (rel) => rel === picture(7); }; // a chat made on b shows picture 7
+  a.del('.assistttant/chats/long.json');
+  for (let i = 0; i < 30; i++) a.del(picture(i));
+  const r = await a.sync();
+  assert.equal(r.blocked, undefined);
+  assert.equal(r.deleted, 31);
+  await b.sync();
+  assert.ok(leaving.has('.assistttant/chats/long.json'), 'a chat that is going away does not keep its pictures');
+  assert.equal(b.get(picture(6)), null);
+  assert.equal(b.get(picture(7)), 'picture 7');
+  await a.sync();
+  assert.equal(a.get(picture(7)), 'picture 7', 'put back for every computer');
+
+  // Pictures do not weaken the guard for everything else.
+  for (let i = 0; i < 40; i++) a.put(picture(100 + i), 'p');
+  for (let i = 0; i < 15; i++) a.put(`f${i}.md`, `${i}`);
+  await a.sync();
+  for (let i = 0; i < 15; i++) a.del(`f${i}.md`);
+  assert.equal((await a.sync()).blocked, 'mass-delete');
+  assert.ok(fs.existsSync(path.join(shared, 'f3.md')));
+});
+
 test('deleted and replaced files stay recoverable', async (t) => {
   const { a, b } = rig(t, 'folder');
   a.put('x.md', 'old'); await a.sync(); await b.sync();

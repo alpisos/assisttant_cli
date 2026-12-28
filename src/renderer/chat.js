@@ -33,13 +33,27 @@ function keepScroll(el, change) {
   el.scrollTop = stick ? el.scrollHeight : top;
 }
 
+/** A picture in a chat: a file in the library, or still inline while its task runs. */
+function picture({ source }, alt) {
+  const src = source.type === 'file' ? `library://pictures/${source.file}` : `data:${source.media_type};base64,${source.data}`;
+  const img = h('img', { src, alt });
+  img.addEventListener('error', () => img.replaceWith(h('div', { class: 'dim' }, 'This picture is not on this computer yet. It comes with the next sync.')), { once: true });
+  return img;
+}
+
 // ---------------------------------------------------------------- chat panel
 
+const drawn = new WeakMap(); // sent messages do not change, so their pictures load only once
 function userMessage(m) {
+  if (!drawn.has(m)) drawn.set(m, drawUserMessage(m));
+  return drawn.get(m);
+}
+
+function drawUserMessage(m) {
   const parts = blocks(m).filter((b) => !isContext(b) && b.type !== 'tool_result');
   if (!parts.length) return null;
   return h('div', { class: 'msg user' }, parts.map((b) => (b.type === 'image'
-    ? h('img', { src: `data:${b.source.media_type};base64,${b.source.data}`, alt: 'Attached image' })
+    ? picture(b, 'Attached image')
     : h('div', {}, b.text ?? ''))));
 }
 
@@ -139,7 +153,7 @@ function scheduleLive() {
 function resultView(result) {
   const content = typeof result.content === 'string' ? [{ type: 'text', text: result.content }] : result.content ?? [];
   return h('div', { class: 'output' }, content.map((b) => (b.type === 'image'
-    ? h('img', { src: `data:${b.source.media_type};base64,${b.source.data}`, alt: 'Result' })
+    ? picture(b, 'Result')
     : b.type === 'text' ? b.text : `[${b.type}]`)));
 }
 

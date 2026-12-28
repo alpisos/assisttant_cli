@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { ChatStore } from '../src/main/chats.js';
+import { Library } from '../src/main/library.js';
+
+const bytes = (seed) => Buffer.from(Array.from({ length: 3000 }, (_, i) => (i * 7 + seed) % 256));
+const image = (seed, media_type = 'image/png') => ({ type: 'image', source: { type: 'base64', media_type, data: bytes(seed).toString('base64') } });
+const nameOf = (seed, ext = 'png') => `${createHash('sha256').update(bytes(seed)).digest('hex')}.${ext}`;
+
+function setup(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'assisttant-cli-chats-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const library = new Library(path.join(dir, 'lib'), path.join(dir, 'history'));
+  const chats = new ChatStore(library);
+  const file = (id) => path.join(chats.dir, `${id}.json`);
+  return {
+    library, chats, file,
+    pictures: () => (fs.existsSync(chats.pictureDir) ? fs.readdirSync(chats.pictureDir).sort() : []),
+    /** A chat as versions before 0.3 wrote it. */
+    old: (id, messages) => fs.writeFileSync(file(id), JSON.stringify({ id, title: id, created: 'c', updated: '2026-01-01T00:00:00.000Z', device: 'pc', messages, undo: {}, usage: {} })),
+  };
+}
+const user = (...content) => ({ role: 'user', content });
+const result = (...content) => ({ type: 'tool_result', tool_use_id: 'x', content });
+
+test('saving moves pictures out, once each, and leaves what goes to Claude alone', async (t) => {
+  const s = setup(t);
+  const chat = s.chats.create('pc');
+  const content = [image(1), { type: 'text', text: 'look' }];
+  const inTool = result({ type: 'text', text: 'two' }, image(2, 'image/jpeg'), image(1));
+  chat.messages.push({ role: 'user', content }, user(inTool), { role: 'user', content: 'plain text' });
+  await s.chats.save(chat);
+
+  assert.equal(content[0].source.type, 'base64', 'the message being sent still holds the picture');
+  assert.equal(inTool.content[1].source.type, 'base64');
+  assert.deepEqual(s.pictures(), [nameOf(1), nameOf(2, 'jpg')].sort());
+  assert.deepEqual(fs.readFileSync(s.chats.picturePath(nameOf(2, 'jpg'))), bytes(2));
+  const text = fs.readFileSync(s.file(chat.id), 'utf8');
+  assert.doesNotMatch(text, /base64/);
+  const saved = await s.chats.load(chat.id);
+  assert.deepEqual(saved.messages[0].content[0], { type: 'image', source: { type: 'file', media_type: 'image/png', file: nameOf(1) } });
+  assert.equal(saved.messages[1].content[0].content[2].source.file, nameOf(1), 'a repeated picture shares one file');
+});
+
+test('older chats are converted without losing anything, and the old file is kept', async (t) => {
+  const s = setup(t);
+  const odd = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'not really base64!' } };
+  const messages = [user(image(1), { type: 'text', text: 'hi' }), user(result(image(2))), user(odd)];
+  s.old('a', messages);
+  s.old('light', [user({ type: 'text', text: 'no pictures' })]);
+  const before = fs.readFileSync(s.file('a'), 'utf8');
+  assert.deepEqual(await s.chats.heavy(), ['a']);
+
+  const working = s.chats.convert('a');
+  assert.equal(s.chats.isBusy('.assistttant/chats/a.json'), true, 'sync stays away from the first moment');
+  assert.equal(await working, true);
+  assert.equal(s.chats.isBusy('.assistttant/chats/a.json'), false);
+
+  const chat = await s.chats.load('a');
+  assert.equal(chat.updated, '2026-01-01T00:00:00.000Z', 'the chat keeps its place in the list');
+  assert.equal(chat.messages[2].content[0].source.data, 'not really base64!', 'what cannot be restored exactly stays put');
+  const back = (b) => (b.type === 'tool_result' ? { ...b, content: b.content.map(back) }
+    : b.source?.type === 'file' ? { type: 'image', source: { type: 'base64', media_type: b.source.media_type, data: fs.readFileSync(s.chats.picturePath(b.source.file)).toString('base64') } } : b);
+  assert.equal(JSON.stringify({ ...chat, messages: chat.messages.map((m) => ({ ...m, content: m.content.map(back) })) }).length, JSON.stringify({ undo: {}, usage: {}, ...JSON.parse(before) }).length);
+  assert.deepEqual(chat.messages.map((m) => m.content.map(back)), messages.map((m) => m.content));
+  const [kept] = fs.readdirSync(s.library.historyDir);
+  assert.equal(fs.readFileSync(path.join(s.library.historyDir, kept), 'utf8'), before);
+
+  // Another computer converting the same chat writes the same bytes, so sync sees no conflict.
+  const other = setup(t);
+  fs.writeFileSync(other.file('a'), before);
+  await other.chats.convert('a');
+  assert.equal(fs.readFileSync(other.file('a'), 'utf8'), fs.readFileSync(s.file('a'), 'utf8'));
+  assert.equal(await s.chats.convert('a'), false, 'nothing more to do');
+});
+
+test('a message saved while its chat is converted is not lost', async (t) => {
+  const s = setup(t);
+  s.old('a', [user(image(1))]);
+  const chat = await s.chats.load('a');
+  s.chats.open.set('a', chat);
+  const converting = s.chats.convert('a');
+  chat.messages.push(user({ type: 'text', text: 'new' }, image(3)));
+  await Promise.all([converting, s.chats.save(chat)]);
+  const saved = await s.chats.load('a');
+  s.chats.open.delete('a');
+  assert.equal(JSON.parse(fs.readFileSync(s.file('a'), 'utf8')).messages.length, 2);
+  assert.equal(saved.messages[1].content[1].source.file, nameOf(3));
+});
+
+test('deleting a chat removes only the pictures no other chat shows', async (t) => {
+  const s = setup(t);
+  for (const [id, seeds] of [['a', [1, 2]], ['b', [2, 3]]]) {
+    s.old(id, [user(...seeds.map((n) => image(n)))]);
+    await s.chats.convert(id);
+  }
+  const inUse = await s.chats.pictureUse(new Set(['.assistttant/chats/b.json']));
+  assert.equal(inUse(`.assistttant/pictures/${nameOf(1)}`), true);
+  assert.equal(inUse(`.assistttant/pictures/${nameOf(3)}`), false);
+
+  await s.chats.remove('a');
+  assert.deepEqual(s.pictures(), [nameOf(2), nameOf(3)].sort());
+  fs.writeFileSync(s.file('broken'), '{ half a file');
+  await s.chats.remove('b');
+  assert.equal(s.pictures().length, 2, 'a chat that cannot be read may need them, so they stay');
+});
+
+test('picture names cannot lead anywhere else', (t) => {
+  const { chats } = setup(t);
+  for (const name of ['../chats/a.json', `${'a'.repeat(64)}.svg`, '', `x${'a'.repeat(64)}.png`]) assert.throws(() => chats.picturePath(name), /Invalid/);
+});
+
+test('the chat list sends the interface only what it shows', async (t) => {
+  const s = setup(t);
+  s.old('a', [user(image(1))]);
+  assert.deepEqual(await s.chats.list(), [{ id: 'a', title: 'a', updated: '2026-01-01T00:00:00.000Z', device: 'pc', running: false, conflict: false }]);
+});

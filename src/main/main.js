@@ -65,11 +65,28 @@ async function syncNow({ allowMassDelete = false } = {}) {
       return;
     }
     if (r.changedLocally.length) { emit({ type: 'library' }); emit({ type: 'chats', changed: r.changedLocally }); }
+    if (r.changedLocally.some((rel) => rel.startsWith('.assistttant/chats/'))) lightenChats();
     for (const c of r.conflicts) emit({ type: 'toast', message: `Edited on two computers. Both versions kept: ${c}` });
     const issue = r.problems[0];
     setSync({ state: issue ? 'warning' : 'ok', last: Date.now(), message: issue ? `${issue.path}: ${issue.reason}${r.problems.length > 1 ? ` (and ${r.problems.length - 1} more)` : ''}` : '' });
   } catch (err) {
     setSync({ state: 'error', message: err.message });
+  }
+}
+
+/** Move pictures out of chats written by versions before 0.3, here or on another computer. */
+let lightening = false;
+async function lightenChats() {
+  if (lightening) return;
+  lightening = true;
+  try {
+    for (const id of await chats.heavy()) {
+      // Between sync passes only. convert() then keeps the next pass away from the chat.
+      while (engine.running) await engine.running.catch(() => {});
+      try { if (await chats.convert(id)) touch(); } catch (err) { console.error(`Chat ${id} was left as it is:`, err.message); }
+    }
+  } finally {
+    lightening = false;
   }
 }
 
@@ -419,7 +436,9 @@ ipcMain.on('titlebar', (event, colors) => {
 
 async function serveLibrary(request) {
   try {
-    const { abs } = library.inside(decodeURIComponent(new URL(request.url).pathname).slice(1));
+    const url = new URL(request.url);
+    const name = decodeURIComponent(url.pathname).slice(1);
+    const abs = url.hostname === 'pictures' ? chats.picturePath(name) : library.inside(name).abs;
     const stat = await fsp.stat(abs);
     if (!stat.isFile()) return new Response('Not found', { status: 404 });
     if (['html', 'htm', 'svg'].includes(extOf(abs))) {
@@ -551,9 +570,9 @@ app.whenReady().then(async () => {
     bridge, claude: (custom) => findClaude(custom), cwd: () => library.root,
     saved: () => { emit({ type: 'chats', changed: [] }); touch(); },
   });
-  engine = new SyncEngine({ library, stateFile: path.join(data, 'sync-state.json'), device: settings.get('deviceName'), isBusy: (rel) => chats.isBusy(rel) });
+  engine = new SyncEngine({ library, stateFile: path.join(data, 'sync-state.json'), device: settings.get('deviceName'), isBusy: (rel) => chats.isBusy(rel), pictureUse: (leaving) => chats.pictureUse(leaving) });
   makeBackend();
-  syncNow();
+  syncNow().then(lightenChats).catch((err) => console.error(err));
   watchLibrary();
   setupTray();
   win.webContents.once('did-finish-load', registerHotkey);

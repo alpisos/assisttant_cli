@@ -1,7 +1,7 @@
 {
   "name": "assisttant-cli",
   "productName": "Assisttant CLI",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Personal desktop assistant that runs on your Claude plan through Claude Code",
   "author": "Assistttant",
   "license": "UNLICENSED",

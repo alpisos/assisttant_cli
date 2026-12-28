@@ -143,6 +143,12 @@ try {
   await click('.tab', 'Work');
   await until("document.querySelectorAll('.plan li').length === 3", 'plan');
   await shot('5-work');
+  await click('.step-head button', 'Screenshot');
+  await until("document.querySelector('.output img')?.src.startsWith('library://pictures/') && document.querySelector('.output img').naturalWidth > 0", 'the screenshot is shown from its file');
+  const [saved] = await api('chats');
+  const chatFile = fs.readFileSync(path.join(lib, '.assistttant/chats', `${saved.id}.json`), 'utf8');
+  assert.doesNotMatch(chatFile, /base64/, 'no picture is stored inside the chat file');
+  assert.equal(await js("fetch('library://pictures/..%2Fchats%2F" + saved.id + ".json').then((r) => r.status, () => 'blocked')"), 'blocked');
 
   await click('.tab', 'Files');
   await until("document.querySelector('#pane')?.textContent.includes('Trips')", 'file list');

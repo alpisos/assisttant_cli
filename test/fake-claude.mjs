@@ -68,7 +68,8 @@ async function runTurn(steps) {
       assistant([{ type: 'thinking', thinking: '', signature: 'sig' }, { type: 'tool_use', id, name, input: step.input }]);
       const result = await rpc('tools/call', { name: step.tool, arguments: step.input });
       log({ kind: 'mcp', id, name: step.tool, result });
-      toolResult(id, result.content, result.isError);
+      // Like the real one, hand pictures on in the Claude API format.
+      toolResult(id, result.content.map((c) => (c.type === 'image' ? { type: 'image', source: { type: 'base64', media_type: c.mimeType, data: c.data } } : c)), result.isError);
     } else if (step.builtin) {
       const id = `toolu_${randomUUID()}`;
       assistant([{ type: 'tool_use', id, name: step.builtin, input: step.input }]);
