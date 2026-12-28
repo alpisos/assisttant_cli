@@ -76,6 +76,7 @@ export const TOOLS = [
   tool('browser_click', 'Click a numbered element from the latest browser_read.', { ref: { type: 'integer' }, purpose: str('What the click does, in a few words') }, ['ref', 'purpose']),
   tool('browser_type', 'Type into a numbered field from the latest browser_read. Password fields are refused: ask the user to sign in themselves in the web tab.', { ref: { type: 'integer' }, text: str('Text to enter'), submit: { type: 'boolean', description: 'Press Enter afterwards' } }, ['ref', 'text']),
   tool('browser_screenshot', 'Take a picture of the web tab.'),
+  tool('browser_images', 'See every picture on the page open in the web tab. Scrolls to the bottom, then returns numbered picture sheets and a list with the link and address of each picture. Best for boards, galleries and shop results. Icons are left out.', { limit: { type: 'integer', description: 'Most pictures to return, 1 to 100. Default 60. Some pages continue with suggestions, so use the number the page states when it gives one.' } }),
   tool('drive_search', 'Search Google Drive. An empty query lists recent files.', { query: str('Name or content to look for') }),
   tool('drive_read', 'Read a Google Drive file as text, or save it to the library.', { file_id: str('Drive file id'), save_to: str('Library folder to save into instead of reading') }, ['file_id']),
   tool('drive_create', 'Create something in Google Drive.', {
@@ -404,6 +405,19 @@ export class Toolbox {
     const label = await this.deps.browser.describe(ctx.chatId, ref);
     await this.#webAction(ctx, submit ? 'Type and submit' : 'Type into a page', `${label}: "${text}"`);
     return this.deps.browser.type(ctx.chatId, ref, text, submit);
+  }
+  async browser_images({ limit = 60 }, ctx) {
+    const max = Math.min(100, Math.max(1, limit));
+    const { url, list, sheets, failed, more } = await this.deps.browser.pictures(ctx.chatId, { limit: max, signal: ctx.signal });
+    if (!list.length) return `No pictures found on ${url}`;
+    const address = (p) => (p.src.startsWith('data:') || p.src.length > 400 ? '' : ` ${p.src}`);
+    const lines = list.map((p) => `[${p.n}]${p.alt ? ` "${p.alt}"` : ''}${p.link ? ` -> ${p.link.slice(0, 200)}` : ''}${address(p)}`);
+    const notes = [
+      `${list.length} pictures on ${url}`,
+      more ? 'The page has more than this.' : 'That is the whole page.',
+      failed.length ? `Could not be drawn: ${failed.join(', ')}` : '',
+    ].filter(Boolean).join('\n');
+    return { content: [{ type: 'text', text: `${notes}\n\n${clip(lines.join('\n'), 24_000)}` }, ...sheets.map((s) => this.#image(s))] };
   }
   async browser_screenshot(_input, ctx) { return { content: [this.#image(await this.deps.browser.screenshot(ctx.chatId))] }; }
 

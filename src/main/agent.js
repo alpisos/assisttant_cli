@@ -7,7 +7,7 @@ import { PREFIX, toMcp } from './mcp.js';
 import { TOOLS, validate } from './tools.js';
 
 /**
- * Assisttant CLI runs each task through Claude Code (`claude -p`), signed in
+ * Assistttant CLI runs each task through Claude Code (`claude -p`), signed in
  * with the user's Claude plan, instead of calling the Claude API with a key.
  * The app's own tools reach Claude Code through a local MCP server (mcp.js).
  */
@@ -77,7 +77,7 @@ export function claudeEnv(base = process.env) {
 
 /** Runs `claude auth status`. Returns { ok, message }. */
 export function claudeStatus(claudePath) {
-  if (!claudePath) return { ok: false, message: 'Claude Code is not installed, or Assisttant CLI cannot find it.' };
+  if (!claudePath) return { ok: false, message: 'Claude Code is not installed, or Assistttant CLI cannot find it.' };
   const r = spawnSync(claudePath, ['auth', 'status'], { env: claudeEnv(), encoding: 'utf8', timeout: 30_000, windowsHide: true });
   let info = {};
   try { info = JSON.parse(r.stdout); } catch { /* older versions print text */ }

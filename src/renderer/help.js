@@ -14,7 +14,7 @@ const link = (href, text) => h('a', { href }, text);
 /** [question, answer paragraphs]. An answer is a function so links are built fresh each time. */
 const FAQ = [
   ['Getting started and cost', [
-    ['What do I need?', () => ['Claude Code, signed in with your Claude account. ', link(CLAUDE_URL, 'Install Claude Code'), ', open a terminal, run "claude" and sign in once. Assisttant CLI uses that sign-in, so there is no API key.']],
+    ['What do I need?', () => ['Claude Code, signed in with your Claude account. ', link(CLAUDE_URL, 'Install Claude Code'), ', open a terminal, run "claude" and sign in once. Assistttant CLI uses that sign-in, so there is no API key.']],
     ['Does my Claude subscription cover this?', () => ['Yes. Tasks run on your Claude plan and count toward its usage limits, together with claude.ai and Claude Code. There is no separate bill.']],
     ['How much can I use it?', () => ["As much as your plan's limits allow. Long tasks and high effort use more. The bottom bar shows how much of the 5-hour limit is used; hover it for the weekly limit. To go further, choose Haiku or Sonnet, lower the effort, and start a new chat for each new subject."]],
     ['It says my usage limit is reached.', () => ["Your plan's limit resets after a while; the bottom bar shows when. Press Retry in the chat after that."]],
@@ -123,7 +123,7 @@ export function startTour({ app, views, done }) {
       if (message) toast(message);
     } }, 'Test the connection');
     return [
-      h('p', {}, 'Assisttant CLI works through Claude Code, signed in with your Claude plan. ', s.claudeFound ? 'Claude Code is installed.' : [link(CLAUDE_URL, 'Install Claude Code'), ' first.']),
+      h('p', {}, 'Assistttant CLI works through Claude Code, signed in with your Claude plan. ', s.claudeFound ? 'Claude Code is installed.' : [link(CLAUDE_URL, 'Install Claude Code'), ' first.']),
       h('p', {}, 'If you have not signed in yet, open a terminal, run "claude" and follow the steps.'),
       test,
       h('p', { class: 'dim' }, 'You can also do this later in Settings.'),

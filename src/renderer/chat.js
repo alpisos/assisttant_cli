@@ -14,7 +14,7 @@ const VERBS = {
   delete_file: ['Delete', (i) => i.path], save_from_web: ['Save', (i) => i.url], save_link: ['Save link', (i) => i.url], run_command: ['Run', (i) => i.command],
   open_in_app: ['Open', (i) => i.path], remember: ['Remember', (i) => i.fact], reminders: ['Reminders', (i) => [i.action, i.text].filter(Boolean).join(' ')],
   browser_open: ['Browse', (i) => i.url], browser_read: ['Read page', () => ''], browser_click: ['Click', (i) => i.purpose], browser_type: ['Type', (i) => i.text],
-  browser_screenshot: ['Screenshot', () => ''], drive_search: ['Search Drive', (i) => i.query || 'recent files'], drive_read: ['Read from Drive', (i) => i.file_id],
+  browser_screenshot: ['Screenshot', () => ''], browser_images: ['See pictures', () => ''], drive_search: ['Search Drive', (i) => i.query || 'recent files'], drive_read: ['Read from Drive', (i) => i.file_id],
   drive_create: ['Create in Drive', (i) => i.name], drive_update: ['Update in Drive', (i) => i.file_id],
   web_search: ['Search web', (i) => i.query], web_fetch: ['Read web', (i) => i.url],
 };
@@ -247,7 +247,7 @@ function banner() {
   return [
     h('dl', { class: 'banner' }, row('Computer', s.deviceName), row('Library', s.libraryPath), row('Model', app.modelName()), row('Sync', app.syncText())),
     s.claudeFound ? h('div', { class: 'dim' }, 'Steps appear here while Assistttant works.')
-      : h('div', {}, 'Assisttant CLI needs Claude Code. ', h('button', { class: 'primary', onclick: () => app.openSettings() }, 'Set up')),
+      : h('div', {}, 'Assistttant CLI needs Claude Code. ', h('button', { class: 'primary', onclick: () => app.openSettings() }, 'Set up')),
   ];
 }
 

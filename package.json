@@ -1,7 +1,7 @@
 {
   "name": "assisttant-cli",
   "productName": "Assisttant CLI",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "description": "Personal desktop assistant that runs on your Claude plan through Claude Code",
   "author": "Assistttant",
   "license": "UNLICENSED",
@@ -31,7 +31,9 @@
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "Assistttant CLI",
+      "uninstallDisplayName": "Assistttant CLI"
     },
     "linux": {
       "target": [
@@ -41,7 +43,12 @@
       "icon": "build/icon.png",
       "category": "Utility",
       "maintainer": "Assistttant",
-      "synopsis": "Personal desktop assistant that runs on your Claude plan through Claude Code"
+      "synopsis": "Personal desktop assistant that runs on your Claude plan through Claude Code",
+      "desktop": {
+        "entry": {
+          "Name": "Assistttant CLI"
+        }
+      }
     }
   },
   "dependencies": {

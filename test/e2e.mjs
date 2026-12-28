@@ -18,7 +18,19 @@ fs.copyFileSync(path.join(import.meta.dirname, '..', 'build', 'icon.png'), path.
 fs.writeFileSync(path.join(lib, 'Shopping.md'), '# Shopping\n\n- Milk\n- Bread\n');
 fs.writeFileSync(path.join(dir, 'data', 'settings.json'), JSON.stringify({ libraryPath: lib, deviceName: 'laptop', syncMode: 'folder', syncFolder: shared, hotkey: '' }));
 
-const site = http.createServer((_q, r) => {
+const icon = fs.readFileSync(path.join(import.meta.dirname, '..', 'build', 'icon.png'));
+const site = http.createServer((q, r) => {
+  if (q.url?.startsWith('/pic')) { r.setHeader('content-type', 'image/png'); r.end(icon); return; }
+  if (q.url === '/board') {
+    // Like a real board: 23 pictures, only those near the screen are in the page.
+    r.setHeader('content-type', 'text/html');
+    r.end(`<title>Board</title><body style="margin:0;position:relative;height:${23 * 400}px"><script>
+      const draw = () => { document.body.innerHTML = ''; for (let i = 0; i < 23; i++) { const y = i * 400; if (Math.abs(y - scrollY) > 900) continue;
+        const a = document.createElement('a'); a.href = '/pin/' + i; a.innerHTML = '<img alt="Pin ' + i + '" src="/pic' + i + '" style="position:absolute;width:200px;height:300px;top:' + y + 'px"><img src="/pic-icon" width=20 height=20>'; document.body.append(a); } };
+      draw(); addEventListener('scroll', draw);
+    </script>`);
+    return;
+  }
   r.setHeader('content-type', 'text/html');
   r.end('<title>Form page</title><body style="font-family:sans-serif"><h1>Test form</h1><input placeholder="Your name" id=n><input type=password placeholder=Secret><button onclick="document.title=\'Hello \'+n.value;out.innerText=\'Hello \'+n.value">Greet</button><p id=out></p>');
 });
@@ -38,6 +50,9 @@ fs.writeFileSync(script, JSON.stringify([[
   { tool: 'browser_type', input: { ref: 0, text: 'Ada' } },
   { tool: 'browser_click', input: { ref: 2, purpose: 'Greet' } },
   { tool: 'browser_screenshot', input: {} },
+  { tool: 'browser_open', input: { url: `${siteUrl}board` } },
+  { tool: 'browser_images', input: {} },
+  { tool: 'browser_images', input: { limit: 5 } },
   { text: 'Your trip note is in **Trips/Izmir.md**.\n\nI also opened the test form and checked `the clock`. <script>document.title="pwned"</script>' },
 ]]));
 const results = (name) => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
@@ -48,7 +63,7 @@ Object.assign(process.env, {
   ASSISTTTANT_USER_DATA: path.join(dir, 'data'), ASSISTTTANT_CLAUDE: path.join(import.meta.dirname, 'fake-claude.mjs'),
   FAKE_CLAUDE_SCRIPT: script, FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_SESSIONS: path.join(dir, 'sessions.txt'),
 });
-const watchdog = setTimeout(() => { console.error('FAILED: timed out'); app.exit(1); }, 50_000);
+const watchdog = setTimeout(() => { console.error('FAILED: timed out'); app.exit(1); }, 90_000);
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 await import('../src/main/main.js');
@@ -60,8 +75,8 @@ const problems = [];
 win.webContents.on('console-message', (e) => { if (e.level === 'error' || e.level === 'warning') problems.push(e.message); });
 
 const js = (code) => win.webContents.executeJavaScript(code);
-const until = async (code, what = code) => {
-  for (let i = 0; i < 150; i++) { if (await js(`Boolean(${code})`).catch(() => false)) return; await sleep(100); }
+const until = async (code, what = code, tries = 150) => {
+  for (let i = 0; i < tries; i++) { if (await js(`Boolean(${code})`).catch(() => false)) return; await sleep(100); }
   throw new Error(`Never happened: ${what}\n${await js('document.body.innerText')}`);
 };
 const shot = async (name) => { if (shots) { await sleep(300); fs.writeFileSync(path.join(shots, `${name}.png`), (await win.webContents.capturePage()).toPNG()); } };
@@ -107,7 +122,7 @@ try {
     await until(`document.querySelector('.prompt pre')?.textContent.includes(${JSON.stringify(what === 'x' ? 'Secret' : what)})`, `browser approval ${what}`);
     await click('.prompt button', 'Allow');
   }
-  await until("document.querySelector('#log').textContent.includes('Your trip note')", 'final reply');
+  await until("document.querySelector('#log').textContent.includes('Your trip note')", 'final reply', 500); // scrolling the board takes a while
   assert.match(textOf('ask_user'), /Old town, with breakfast/);
   assert.match(textOf('browser_open'), /\[0\] field:text "Your name"/);
   assert.match(textOf('browser_type'), /Password fields/);
@@ -115,6 +130,12 @@ try {
   const picture = results('browser_screenshot')[0][0];
   assert.equal(picture.type, 'image', JSON.stringify(picture).slice(0, 300));
   if (shots) fs.writeFileSync(path.join(shots, 'agent-view.png'), Buffer.from(picture.data, 'base64'));
+  const board = results('browser_images')[0];
+  assert.match(board[0], /^23 pictures on .*\nThat is the whole page\.\n\n/);
+  for (let i = 0; i < 23; i++) assert.ok(board[0].includes(`[${i + 1}] "Pin ${i}" -> ${siteUrl}pin/${i} ${siteUrl}pic${i}`), `picture ${i}`);
+  assert.deepEqual(board.slice(1).map((c) => c.type), ['image', 'image'], '20 pictures to a sheet');
+  if (shots) board.slice(1).forEach((c, i) => fs.writeFileSync(path.join(shots, `sheet-${i + 1}.jpg`), Buffer.from(c.data, 'base64')));
+  assert.match(textOf('browser_images', 1), /^5 pictures on .*\nThe page has more than this\./);
   assert.match(await js("document.querySelector('#st-usage').textContent"), /plan 25% used/);
   assert.equal(await js("document.querySelector('#chat-title').textContent"), 'Plan a weekend in Izmir');
   await shot('4-web');
@@ -161,7 +182,7 @@ try {
   await sleep(1500);
   await shot('11-pdf');
 
-  assert.equal(await js('document.title'), 'Assisttant CLI', 'content from files and replies must not run');
+  assert.equal(await js('document.title'), 'Assistttant CLI', 'content from files and replies must not run');
   await assert.rejects(api('readText', '../data/settings.json'), /Not a library path/);
   await api('syncNow');
   assert.ok(fs.existsSync(path.join(shared, 'Trips/Izmir.md')), 'the note synced');

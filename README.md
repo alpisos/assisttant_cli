@@ -1,4 +1,4 @@
-# Assisttant CLI
+# Assistttant CLI
 
 A personal desktop assistant for Windows and Fedora. It looks and works like Assistttant, but it runs on your Claude plan through Claude Code instead of an API key.
 
@@ -21,11 +21,11 @@ A personal desktop assistant for Windows and Fedora. It looks and works like Ass
    sudo dnf install ./dist/assisttant-cli-*.rpm
    ```
 
-   **Windows:** install Node.js, run `npm install` and `npm run dist:win`, then run `dist\Assisttant CLI Setup 0.2.0.exe`.
+   **Windows:** install Node.js, run `npm install` and `npm run dist:win`, then run `dist\Assisttant CLI Setup 0.2.2.exe`.
 
 `npm start` runs the app without installing it.
 
-Assisttant CLI finds `claude` on your PATH, in `~/.local/bin`, or in the other usual install folders. If yours is somewhere else, choose its location in Settings. **Test** in Settings shows which account Claude Code is signed in with.
+Assistttant CLI finds `claude` on your PATH, in `~/.local/bin`, or in the other usual install folders. If yours is somewhere else, choose its location in Settings. **Test** in Settings shows which account Claude Code is signed in with.
 
 ## How it works
 
@@ -34,7 +34,9 @@ Assisttant CLI finds `claude` on your PATH, in `~/.local/bin`, or in the other u
 - **Built-in tools are limited.** Claude Code's only built-in tools here are WebSearch, WebFetch and Read. Read may open only files that Claude Code itself saved for the current session, such as a PDF returned by `read_file`. Everything else is refused (`--permission-mode dontAsk`).
 - **Settings and API keys are kept out.** Claude Code runs without your user or project settings files (`--setting-sources ""`) and with no MCP servers other than the app's (`--strict-mcp-config`). `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are removed from its environment, so usage always goes to your plan.
 - **Messages sent mid-task.** A message typed while a task runs reaches Claude with the next tool result. If it arrives after the last tool call, it starts a new turn when the current one ends.
+- **It can see a whole page of pictures.** `browser_images` scrolls the web tab to the bottom and shows Claude every picture on numbered sheets.
 - **The rest is unchanged from Assistttant:** the library, sync, Drive, the web tab, approvals and undo.
+- **The internal name keeps the old spelling** (`productName` in `package.json`, "Assisttant CLI"). The settings folder and the key that protects saved sign-ins depend on it, so changing it would sign you out.
 
 ## Limits
 

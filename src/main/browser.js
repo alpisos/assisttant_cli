@@ -23,6 +23,54 @@ const SNAPSHOT = `(() => {
   return { title: document.title, url: location.href, text: (document.body?.innerText || '').replace(/\\n{3,}/g, '\\n\\n'), items };
 })()`;
 
+// The part of the page that scrolls: the page itself, or its largest scrolling box.
+const SCROLLER = `
+  const root = document.scrollingElement || document.documentElement;
+  const scroller = root.scrollHeight > root.clientHeight + 40 ? root
+    : [...document.querySelectorAll('body *')]
+      .filter((el) => el.scrollHeight > el.clientHeight + 40 && el.clientHeight > innerHeight / 2 && /auto|scroll/.test(getComputedStyle(el).overflowY))
+      .sort((a, b) => b.clientHeight * b.clientWidth - a.clientHeight * a.clientWidth)[0] || root;`;
+
+// Pictures currently in the page, top to bottom. Icons and avatars are left out.
+const PICTURES = `(() => { ${SCROLLER}
+  const pictures = [...document.images].map((img) => {
+    const r = img.getBoundingClientRect();
+    return { img, r, src: img.currentSrc || img.src };
+  }).filter(({ r, src }) => r.width >= 90 && r.height >= 90 && /^(https?:|data:image\\/)/i.test(src))
+    .sort((a, b) => a.r.top - b.r.top || a.r.left - b.r.left)
+    .map(({ img, src }) => ({ src, alt: (img.alt || '').replace(/\\s+/g, ' ').trim().slice(0, 80), link: img.closest('a[href]')?.href || '' }));
+  return { pictures, atEnd: scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4 };
+})()`;
+const scrollPage = (to) => `(() => { ${SCROLLER} scroller.scrollTo({ top: ${to}, behavior: 'instant' }); return true; })()`;
+
+const SHEET = { columns: 5, rows: 4, width: 300, height: 380 };
+const PER_SHEET = SHEET.columns * SHEET.rows;
+const MAX_PICTURE_BYTES = 15_000_000;
+
+/** Runs in a blank page: draws numbered pictures on one sheet. Returns a JPEG data URL and the numbers that could not be drawn. */
+const DRAW = `async (cells, s) => {
+  const canvas = document.createElement('canvas');
+  canvas.width = s.columns * s.width; canvas.height = Math.ceil(cells.length / s.columns) * s.height;
+  const g = canvas.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, canvas.width, canvas.height);
+  g.textBaseline = 'middle'; g.textAlign = 'center';
+  const failed = [];
+  for (const [i, cell] of cells.entries()) {
+    const x = (i % s.columns) * s.width; const y = Math.floor(i / s.columns) * s.height;
+    try {
+      // Not img.decode(): it never finishes in a page that is not on screen.
+      const img = new Image();
+      await new Promise((ok, fail) => { img.onload = ok; img.onerror = fail; img.src = cell.data; });
+      const k = Math.min((s.width - 8) / img.naturalWidth, (s.height - 8) / img.naturalHeight);
+      const w = img.naturalWidth * k; const h = img.naturalHeight * k;
+      g.drawImage(img, x + (s.width - w) / 2, y + (s.height - h) / 2, w, h);
+    } catch { failed.push(cell.n); g.fillStyle = '#ddd'; g.fillRect(x + 4, y + 4, s.width - 8, s.height - 8); }
+    g.fillStyle = '#000'; g.fillRect(x + 4, y + 4, 46, 32);
+    g.fillStyle = '#fff'; g.font = 'bold 22px sans-serif'; g.fillText(String(cell.n), x + 27, y + 21);
+  }
+  return { sheet: canvas.toDataURL('image/jpeg', 0.85), failed };
+}`;
+
 /** The app's single web tab, driven by the user and, one chat at a time, by the agent. */
 export class Browser {
   constructor({ window, library, emit, isRunning, libraryChanged }) {
@@ -191,6 +239,79 @@ export class Browser {
     return this.read(chatId);
   }
 
+  /**
+   * Scrolls the page from top to bottom and collects its pictures. They are gathered
+   * at every step, because long pages remove what has scrolled out of view.
+   */
+  async pictures(chatId, { limit, signal }) {
+    const wc = this.#claim(chatId);
+    this.emit({ type: 'show-web' });
+    const url = wc.getURL();
+    const found = new Map();
+    const started = Date.now();
+    let more = false;
+    let idle = 0;
+    const step = async (code) => {
+      signal?.throwIfAborted();
+      if (this.#claim(chatId) !== wc || wc.getURL() !== url) throw new Error('The page changed while it was being scrolled. Try again.');
+      return this.#js(wc, code);
+    };
+    await step(scrollPage('0'));
+    await new Promise((ok) => setTimeout(ok, 700));
+    for (;;) {
+      const { pictures, atEnd } = await step(PICTURES);
+      const before = found.size;
+      for (const p of pictures) if (!found.has(p.src)) found.set(p.src, p);
+      if (found.size > limit) { more = true; break; }
+      // At the bottom, wait a little in case the page loads more.
+      idle = atEnd && found.size === before ? idle + 1 : 0;
+      if (idle >= 4) break;
+      if (Date.now() - started > 90_000) { more = true; break; }
+      await step(scrollPage('scroller.scrollTop + scroller.clientHeight * 0.7'));
+      await new Promise((ok) => setTimeout(ok, 700));
+    }
+    await step(scrollPage('0'));
+    const list = [...found.values()].slice(0, limit).map((p, i) => ({ n: i + 1, ...p }));
+    const { sheets, failed } = await this.#sheets(list, wc.session, url, signal);
+    return { url, list, sheets, failed, more };
+  }
+
+  async #sheets(list, ses, referrer, signal) {
+    const cells = new Array(list.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < list.length) {
+        const i = next++;
+        cells[i] = { n: list[i].n, data: await pictureData(list[i].src, ses, referrer, signal) };
+      }
+    };
+    await Promise.all(Array.from({ length: 6 }, worker));
+    signal?.throwIfAborted();
+    const sheets = [];
+    const failed = [];
+    if (!cells.length) return { sheets, failed };
+    // Drawn in a separate blank page without any session, so nothing from the site runs there.
+    const view = new WebContentsView({ webPreferences: { partition: 'sheets', sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    const wc = view.webContents;
+    let timer;
+    const timeout = new Promise((_ok, fail) => { timer = setTimeout(() => fail(new Error('The pictures took too long to draw.')), 60_000); });
+    const draw = async () => {
+      await wc.loadURL('about:blank');
+      for (let i = 0; i < cells.length; i += PER_SHEET) {
+        const out = await wc.executeJavaScript(`(${DRAW})(${JSON.stringify(cells.slice(i, i + PER_SHEET))}, ${JSON.stringify(SHEET)})`);
+        sheets.push(Buffer.from(out.sheet.split(',')[1], 'base64'));
+        failed.push(...out.failed);
+      }
+    };
+    const drawing = draw();
+    drawing.catch(() => {}); // reported below, unless the time limit came first
+    try { await Promise.race([drawing, timeout]); } finally {
+      clearTimeout(timer);
+      if (!wc.isDestroyed()) wc.close();
+    }
+    return { sheets, failed };
+  }
+
   async screenshot(chatId) {
     const wc = this.#claim(chatId);
     this.emit({ type: 'show-web' });
@@ -206,4 +327,17 @@ export class Browser {
     }
     throw new Error('The web tab is not visible, so it cannot be captured. Use browser_read.');
   }
+}
+
+/** A picture as a data URL, fetched the way the page itself loaded it. Returns '' when it cannot be read. */
+async function pictureData(src, ses, referrer, signal) {
+  if (src.startsWith('data:')) return src;
+  try {
+    const timeout = AbortSignal.timeout(15_000);
+    const res = await ses.fetch(src, { referrer, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    const type = (res.headers.get('content-type') ?? '').split(';')[0].trim();
+    if (!res.ok || !/^image\/[\w.+-]+$/.test(type) || Number(res.headers.get('content-length')) > MAX_PICTURE_BYTES) return '';
+    const data = Buffer.from(await res.arrayBuffer());
+    return data.length > MAX_PICTURE_BYTES ? '' : `data:${type};base64,${data.toString('base64')}`;
+  } catch { return ''; }
 }

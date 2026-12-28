@@ -220,7 +220,7 @@ function setStartAtLogin(on) {
   if (!on) { fs.rmSync(file, { force: true }); return; }
   const exec = process.env.APPIMAGE || process.execPath;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `[Desktop Entry]\nType=Application\nName=Assisttant CLI\nExec="${exec}"${app.isPackaged ? '' : ` "${ROOT}"`}\n`);
+  fs.writeFileSync(file, `[Desktop Entry]\nType=Application\nName=Assistttant CLI\nExec="${exec}"${app.isPackaged ? '' : ` "${ROOT}"`}\n`);
 }
 
 async function pick(options) {
@@ -439,7 +439,7 @@ async function serveLibrary(request) {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1320, height: 840, minWidth: 720, minHeight: 480, show: false, backgroundColor: '#0c0c0c', icon: ICON, title: 'Assistttant',
+    width: 1320, height: 840, minWidth: 720, minHeight: 480, show: false, backgroundColor: '#0c0c0c', icon: ICON, title: 'Assistttant CLI',
     ...(WIN ? { titleBarStyle: 'hidden', titleBarOverlay: { color: '#1f1f1f', symbolColor: '#cccccc', height: 40 } } : { frame: false }),
     webPreferences: { preload: path.join(HERE, '..', 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, plugins: true },
   });
@@ -485,7 +485,7 @@ function setupTray() {
   tray = null;
   if (!settings.get('keepInTray')) return;
   tray = new Tray(nativeImage.createFromPath(ICON).resize({ width: 32 }));
-  tray.setToolTip('Assistttant');
+  tray.setToolTip('Assistttant CLI');
   tray.setContextMenu(Menu.buildFromTemplate([{ label: 'Open Assistttant', click: showWindow }, { label: 'Sync now', click: () => syncNow() }, { type: 'separator' }, { label: 'Quit', click: quit }]));
   tray.on('click', showWindow);
 }
