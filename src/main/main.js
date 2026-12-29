@@ -116,6 +116,16 @@ async function undoMove() {
   treeChanged();
 }
 
+/** The user did not want a branch that was started automatically: its message is answered in the parent after all. */
+async function undoBranch(id) {
+  const { from } = await chats.load(id);
+  agent.stop(id);
+  while (agent.isRunning(id)) await new Promise((ok) => setTimeout(ok, 50));
+  await chats.discard(id, true);
+  treeChanged();
+  return sendMessage({ chatId: from.chat, text: 'Please answer that here instead of in a branch.' });
+}
+
 /** Remove chats that were deleted 30 days ago for good. */
 async function purge(ids) {
   for (const id of ids) {
@@ -174,6 +184,7 @@ async function contextFor({ openFile = '' } = {}) {
     `Computer: ${settings.get('deviceName')}, ${WIN ? 'Windows' : 'Linux'} ${os.release()}`,
     `Library folder: ${library.root}`,
   ];
+  if (settings.get('autoBranch') !== 'off') lines.push('Automatic branching is on.');
   if (openFile) lines.push(`File open in the app: ${openFile}`);
   return lines.join('\n');
 }
@@ -190,7 +201,8 @@ function onAgentEvent(event) {
   if (event.type === 'prompt' && event.prompt) {
     notify(event.prompt.type === 'question' ? 'Assistttant has a question' : 'Assistttant needs your approval', event.prompt.question ?? `${event.prompt.title}: ${event.prompt.detail}`);
   }
-  if (event.type === 'done' && !event.stopped && !event.failed) notify('Assistttant', 'The task is finished.');
+  if (event.type === 'branched') treeChanged();
+  if (event.type === 'done' && !event.stopped && !event.failed && !event.branched) notify('Assistttant', 'The task is finished.');
 }
 
 async function sendMessage({ chatId, text, attachments = [], openFile = '' }) {
@@ -249,6 +261,7 @@ async function applySettings(patch) {
   await secrets.flush();
   if (plain.model && !MODELS[plain.model]) throw new Error('Unknown model');
   if (plain.effort && !EFFORTS.includes(plain.effort)) throw new Error('Unknown effort');
+  if (plain.autoBranch && !['off', 'ask', 'auto'].includes(plain.autoBranch)) throw new Error('Unknown branching option');
   if (plain.libraryPath) throw new Error('Use chooseLibrary');
   if ('claudePath' in plain && typeof plain.claudePath !== 'string') throw new Error('Invalid Claude Code location');
   if (plain.syncFolder) {
@@ -303,6 +316,7 @@ const api = {
     treeChanged();
     return chat.id;
   },
+  undoBranch,
   moveChat,
   undoMove,
   finishChat: (id) => agent.finish(id),

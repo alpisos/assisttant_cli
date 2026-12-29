@@ -79,6 +79,9 @@ export const TOOLS = [
     number: { type: 'integer', description: 'The number of the item' },
     chats: { type: 'array', items: { type: 'string' }, description: 'Chat ids, or "parent"' },
   }, ['number', 'chats']),
+  tool('start_branch', "Continue the user's latest message in a new branch of this chat. Only when <app_context> says automatic branching is on, and the message starts a topic that is clearly separate from this chat and will take several messages. The app moves the message to the branch, where it is answered.", {
+    title: str('A short name for the branch, two or three words, in the language of the user'),
+  }, ['title']),
   tool('search_chats', 'Search the saved messages of this chat, including tool results and messages you can no longer see. Finds messages that contain every word. Use read_chat to read around a match.', {
     query: str('One or a few words that would appear together'),
     chat: str('Chat id to search instead of this chat, such as the parent'),
@@ -438,6 +441,8 @@ export class Toolbox {
     this.deps.libraryChanged();
     return { content: `Gave #${item.n} ${item.title} to ${to.map((c) => `"${c.title}"`).join(', ')}`, undo };
   }
+
+  async start_branch({ title }, ctx) { return ctx.branch(title); }
 
   async search_chats({ query, chat = '', everywhere = false }, ctx) {
     const hits = await this.deps.chats().search(query, everywhere ? {} : { only: chat || ctx.chatId, tools: true });

@@ -185,7 +185,7 @@ export class ChatStore {
   }
 
   /** Start a chat from another one, at one of its messages or at its end. */
-  async branch(parentId, { title, message = -1, device }) {
+  async branch(parentId, { title, message = -1, device, auto = false }) {
     const name = String(title).replace(/\s+/g, ' ').trim().slice(0, 80);
     if (!name) throw new Error('A branch needs a name.');
     const parent = await this.load(parentId);
@@ -197,7 +197,7 @@ export class ChatStore {
       from: { chat: parentId, message: message >= 0 ? Math.min(message, last) : last },
       pick: true, // Claude has not chosen the context items yet
     });
-    chat.messages.push({ role: 'note', at: chat.created, content: `Branch of "${parent.title || 'New chat'}". With your first message, Assistttant picks the context items this chat needs.` });
+    chat.messages.push({ role: 'note', at: chat.created, content: `Branch of "${parent.title || 'New chat'}".${auto ? '' : ' With your first message, Assistttant picks the context items this chat needs.'}` });
     await this.save(chat);
     return chat;
   }

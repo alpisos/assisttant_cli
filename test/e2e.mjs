@@ -258,6 +258,25 @@ try {
   await until("/^Plan a weekend in Izmir, /.test(document.querySelector('.popup .item')?.lastChild.textContent)", 'a match names the chats above it');
   await js("document.querySelector('#overlay').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))");
 
+  // A new topic starts its own branch, and Undo brings it back
+  await api('settings', { autoBranch: 'auto' });
+  await assert.rejects(api('settings', { autoBranch: 'sometimes' }), /Unknown branching option/);
+  const more = JSON.parse(fs.readFileSync(script, 'utf8'));
+  more.push([{ tool: 'start_branch', input: { title: 'Winter coats' } }, { slow: 'It continues in Winter coats.', delay: 80 }], [{ slow: 'Looking at a great many coats for you right now', delay: 400 }], [{ text: 'Fine, coats here.' }]);
+  fs.writeFileSync(script, JSON.stringify(more));
+  await js(`${node('Plan a weekend in Izmir')}.click()`);
+  await until("document.querySelector('#chat-title').textContent === 'Plan a weekend in Izmir'", 'the parent chat is open');
+  await js("document.querySelector('#input').value = 'I also need a winter coat'; document.querySelector('#composer').requestSubmit()");
+  await until("document.querySelector('#chat-title').textContent === 'Winter coats'", 'the branch opens by itself');
+  await until("document.querySelector('#log').textContent.includes('I also need a winter coat') && document.querySelector('#live-text').textContent.includes('Looking')", 'the message is answered there');
+  await untilTree('▾ Plan a weekend in Izmir', '  Hotels', '  Winter coats running');
+  await shot('5-auto-branch');
+  await js("[...document.querySelectorAll('.toast')].find((t) => t.textContent.includes('new topic')).querySelector('button').click()");
+  await until("document.querySelector('#chat-title').textContent === 'Plan a weekend in Izmir' && document.querySelector('#log').textContent.includes('Fine, coats here')", 'answered in the old chat');
+  await untilTree('▾ Plan a weekend in Izmir', '  Hotels', '▾ Deleted (1)', '  Winter coats');
+  await api('purgeChat', (await api('sessions')).find((c) => c.deleted).id);
+  await api('settings', { autoBranch: 'off' });
+
   await api('deleteChat', hotels.id);
   await api('purgeChat', hotels.id);
   assert.deepEqual((await api('sessions')).map((c) => c.title), ['Plan a weekend in Izmir']);

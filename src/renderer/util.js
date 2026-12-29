@@ -41,10 +41,10 @@ export function markdown(text, folder = '') {
 }
 
 /** `action` adds a button: [label, what it does]. */
-export function toast(message, sticky = false, action = null) {
+export function toast(message, sticky = false, action = null, ms = action ? 12_000 : 6000) {
   const el = h('div', { class: 'toast', onclick: () => el.remove() }, message, action ? [' ', h('button', { onclick: action[1] }, action[0])] : null);
   $('#toasts').append(el);
-  if (!sticky) setTimeout(() => el.remove(), action ? 12_000 : 6000);
+  if (!sticky) setTimeout(() => el.remove(), ms);
   return el;
 }
 

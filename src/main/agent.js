@@ -53,6 +53,8 @@ Each chat has numbered context items: its lasting facts, preferences, decisions 
 
 A chat can have branches: chats started from it for one part of the work. Together they form a session with one numbered list of context items, and each chat uses only the items it needs. If <chat_context> shows items of the parent to choose from, first call use_context with the ones this branch needs. When you save or change something that the parent or a branch needs too, pass it on with share_context.
 
+If <app_context> says automatic branching is on, and the user's message starts a topic that is clearly separate from this chat and will take several messages, call start_branch before anything else. Stay in this chat for quick side questions and for anything that belongs to its subject. When in doubt, stay.
+
 Finish the whole task before you reply. If a small detail is unclear, choose the sensible option and say what you chose. Use ask_user when the choice is really the user's. The app itself asks for approval before commands, deletions and other sensitive steps, so call the tool without asking first. If the user declines a step, do not try to get the same result another way; ask or move on.
 
 Your training data ends before today's date. Search the web for anything that may have changed, and link the sources you relied on.
@@ -237,6 +239,7 @@ export class Agent {
       this.#emit(chatId, { type: 'title', title: chat.title });
       const start = async () => [{ type: 'text', text: `<app_context>\n${await this.deps.context(extra)}\n</app_context>` }];
       let content = [...(await start()), ...userBlocks({ text, images })];
+      fresh.asked = { at: chat.messages.length, text, images, extra };
       for (;;) {
         await this.#push(chat, { role: 'user', content });
         await this.#loop(chat, fresh, content);
@@ -244,7 +247,7 @@ export class Agent {
         if (!fresh.queue.length || fresh.abort.signal.aborted) break;
         // Sent while the chat was being refreshed.
         content = await start();
-        this.#takeQueue(chatId, fresh, content);
+        this.#takeQueue(chat, fresh, content);
       }
     } catch (err) {
       this.#fail(chatId, fresh, err);
@@ -349,7 +352,7 @@ export class Agent {
     chats.open.delete(chatId);
     this.runs.delete(chatId);
     // Messages queued after the last step go back to the composer instead of being lost.
-    this.#emit(chatId, { type: 'done', stopped: run.abort.signal.aborted, failed: Boolean(run.failed), unsent: run.queue.map((q) => q.text), messages: chat?.messages });
+    this.#emit(chatId, { type: 'done', stopped: run.abort.signal.aborted, failed: Boolean(run.failed), branched: Boolean(run.branched), unsent: run.queue.map((q) => q.text), messages: chat?.messages });
     if (chat) this.deps.saved(chat);
   }
 
@@ -573,7 +576,7 @@ export class Agent {
           if (event.stop_reason === 'max_tokens' && !run.quiet) this.#emit(chat.id, { type: 'notice', message: 'The reply reached its length limit. Send "continue" to go on.' });
           if (run.queue.length && !run.quiet && !run.abort.signal.aborted) {
             const blocks = [];
-            this.#takeQueue(chat.id, run, blocks);
+            this.#takeQueue(chat, run, blocks);
             await this.#push(chat, { role: 'user', content: blocks });
             gotResult = false;
             this.#status(chat.id, run, 'Thinking');
@@ -654,10 +657,40 @@ export class Agent {
     this.#emit(chat.id, { type: 'usage', usage: total });
   }
 
-  #takeQueue(chatId, run, content) {
+  #takeQueue(chat, run, content) {
     if (!run.queue.length) return;
-    for (const item of run.queue.splice(0)) content.push(...userBlocks(item));
-    this.#emit(chatId, { type: 'queued', texts: [] });
+    const items = run.queue.splice(0);
+    for (const item of items) content.push(...userBlocks(item));
+    run.asked = { at: chat.messages.length, text: items.map((i) => i.text).filter(Boolean).join('\n\n'), images: items.flatMap((i) => i.images), extra: run.asked?.extra ?? {} };
+    this.#emit(chat.id, { type: 'queued', texts: [] });
+  }
+
+  /** Claude found that the latest message starts another topic: answer it in a new branch. */
+  async #branchOff(chat, run, title) {
+    const mode = this.deps.settings().autoBranch;
+    const { asked } = run;
+    const name = title.replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!['ask', 'auto'].includes(mode)) throw new Error('Automatic branching is off. Answer here.');
+    if (run.stay) throw new Error('The user wants to stay in this chat. Answer here.');
+    if (run.branched) throw new Error('The message was already moved to a branch. End your turn.');
+    if (!asked || !chat.messages.slice(0, asked.at).some((m) => m.role === 'assistant')) throw new Error('This chat has only just started, so there is nothing to branch from. Answer here.');
+    if (!name) throw new Error('The branch needs a name.');
+    if (mode === 'ask' && !run.discussed) {
+      const { text } = await this.#prompt(chat, run, { type: 'question', question: `Continue this in a new branch called "${name}"?`, options: ['Yes', 'No'] });
+      if (/^no\W*$/i.test(text.trim())) {
+        run.stay = true;
+        return 'The user wants to stay in this chat. Answer here, and do not suggest a branch for this topic again.';
+      }
+      if (!/^yes\W*$/i.test(text.trim())) {
+        run.discussed = true;
+        return `The user answered: "${text}". If that means yes, call start_branch again, with the name they want. Otherwise answer here.`;
+      }
+    }
+    const branch = await this.deps.chats().branch(chat.id, { title: name, message: asked.at - 1, device: this.deps.settings().deviceName, auto: true });
+    run.branched = true;
+    this.send(branch.id, { text: asked.text, images: asked.images, extra: asked.extra }).catch((err) => this.#emit(branch.id, { type: 'error', message: err.message }));
+    this.#emit(chat.id, { type: 'branched', id: branch.id, title: name, undo: mode === 'auto' });
+    return `The message was moved to the new branch "${name}" and is being answered there. Do not answer it here. Unless an earlier task in this chat is still open, end your turn now with one short sentence that says where the topic continues.`;
   }
 
   /** A tool call from Claude Code, through the MCP server. One at a time, so approvals never overlap. */
@@ -694,6 +727,7 @@ export class Agent {
           chatId: chat.id,
           seen,
           picked: () => { delete chat.pick; },
+          branch: (title) => this.#branchOff(chat, run, title),
           signal: run.abort.signal,
           output: (text) => this.#emit(chat.id, { type: 'tool-output', id, text }),
           approve: (request) => this.#approve(chat, run, request),
@@ -714,7 +748,7 @@ export class Agent {
     // A message typed while the task runs reaches Claude with this result.
     if (run.queue.length && !run.abort.signal.aborted) {
       const blocks = [];
-      this.#takeQueue(chat.id, run, blocks);
+      this.#takeQueue(chat, run, blocks);
       run.extras.set(id, blocks);
       for (const b of blocks) {
         mcpContent.push(b.type === 'image'

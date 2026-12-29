@@ -16,7 +16,7 @@ const VERBS = {
   browser_open: ['Browse', (i) => i.url], browser_read: ['Read page', () => ''], browser_click: ['Click', (i) => i.purpose], browser_type: ['Type', (i) => i.text],
   browser_screenshot: ['Screenshot', () => ''], browser_images: ['See pictures', () => ''], drive_search: ['Search Drive', (i) => i.query || 'recent files'], drive_read: ['Read from Drive', (i) => i.file_id],
   drive_create: ['Create in Drive', (i) => i.name], drive_update: ['Update in Drive', (i) => i.file_id],
-  use_context: ['Use context', (i) => (i.numbers ?? []).map((n) => `#${n}`).join(', ') || 'none'], share_context: ['Share context', (i) => `#${i.number}`],
+  start_branch: ['Start branch', (i) => i.title], use_context: ['Use context', (i) => (i.numbers ?? []).map((n) => `#${n}`).join(', ') || 'none'], share_context: ['Share context', (i) => `#${i.number}`],
   save_context: ['Save context', (i) => i.title], remove_context: ['Remove context', (i) => `#${i.number}`],
   search_chats: ['Search chats', (i) => i.query], read_chat: ['Read chat', (i) => `from message ${i.message}`],
   web_search: ['Search web', (i) => i.query], web_fetch: ['Read web', (i) => i.url],
@@ -284,6 +284,9 @@ export function onAgent(e) {
   } else if (e.type === 'title') {
     C.title = e.title;
     $('#chat-title span').textContent = e.title;
+  } else if (e.type === 'branched') {
+    openChat(e.id);
+    if (e.undo) toast(`"${e.title}" is a new topic, so it continues in its own branch.`, false, ['Undo', () => attempt(async () => openChat(await call('undoBranch', e.id)))], 20_000);
   } else if (e.type === 'stream-start') {
     C.live.text = '';
     C.live.updates.clear();

@@ -162,6 +162,8 @@ const settingsTab = {
       h('p', {}, 'Higher effort thinks longer and uses more of your plan.'),
       row('Long chats', toggle('autoRefresh', 'Auto-refresh')),
       h('p', {}, 'When a chat gets long, Claude continues with its context items and latest messages. Nothing is deleted, and this uses less of your plan.'),
+      row('New topics', select('autoBranch', [['off', 'Stay in the chat'], ['ask', 'Ask to start a branch'], ['auto', 'Start a branch automatically']])),
+      h('p', {}, 'What happens when your message starts a clearly separate topic. A branch keeps long chats short, so it uses less of your plan. Quick side questions always stay in the chat.'),
       row('Approvals', select('permissions', [['ask', 'Ask before risky steps'], ['trust', 'Never ask']])),
       h('p', {}, settings.permissions === 'ask'
         ? 'Assistttant asks before running commands, deleting, reaching files outside the library, or clicking and typing on websites.'

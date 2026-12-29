@@ -217,7 +217,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 5px minmax(0, var(--
 .popup .sep { border-top: 1px solid var(--line); margin: 4px 0; }
 .popup.dialog { padding: 16px; } .popup.dialog p { margin: 0 0 12px; overflow-wrap: anywhere; }
 .popup.dialog .choices { display: flex; justify-content: flex-end; gap: 6px; }
-#toasts { position: fixed; right: 16px; bottom: 38px; display: grid; gap: 8px; z-index: 20; max-width: min(420px, 90vw); }
+#toasts { position: fixed; right: 16px; bottom: 124px; /* above the chat box */ display: grid; gap: 8px; z-index: 20; max-width: min(420px, 90vw); }
 .toast { background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 9px 13px; box-shadow: 0 6px 20px rgb(0 0 0 / .4); overflow-wrap: anywhere; cursor: pointer; }
 
 /* help and tour */

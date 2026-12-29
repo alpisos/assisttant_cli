@@ -446,6 +446,49 @@ test('a moved chat hears of its new parent, new numbers, and the items to choose
   assert.doesNotMatch(text(s.inputs()[2]), /chat_context/, 'not repeated, even if Claude did not choose');
 });
 
+const answerWith = (...replies) => (e, agent, id) => { if (e.type === 'prompt' && e.prompt) agent.send(id, { text: replies.shift() }); };
+const finished = async (s) => { while (s.agent.runs.size) await new Promise((ok) => setTimeout(ok, 10)); };
+
+test('a new topic can continue in a branch, with its pictures, right away or after asking', async (t) => {
+  // The two chats run at the same time, so the tests look at what each one ended up with.
+  const s = await setup(t, [[{ text: 'Belts it is.' }], [{ tool: 'start_branch', input: { title: 'Winter coats' } }, { slow: 'It continues in Winter coats.', delay: 60 }], [{ text: 'Here are coats.' }]]);
+  s.settings.autoBranch = 'auto';
+  await s.agent.send(s.id, { text: 'belts' });
+  const data = Buffer.from('not really a picture').toString('base64');
+  await s.agent.send(s.id, { text: 'and now winter coats', images: [{ mediaType: 'image/png', data }], extra: { openFile: 'a.md' } });
+  await finished(s);
+  assert.deepEqual(s.errors(), []);
+  const event = s.events.find((e) => e.type === 'branched');
+  assert.equal(event.undo, true);
+  const branch = await s.chats.load(event.id);
+  assert.deepEqual([branch.title, branch.parent, branch.from.message], ['Winter coats', s.id, 1]);
+  assert.equal(branch.messages.at(-1).content[0].text, 'Here are coats.');
+  const sent = s.inputs().find((i) => /branch of "belts"/.test(text(i)));
+  assert.match(text(sent), /<parent_conversation>[^]*Belts it is[^]*and now winter coats/);
+  assert.ok(sent.some((b) => b.type === 'image' && b.source.data === data), 'the picture goes along');
+  assert.doesNotMatch(text(sent).split('</parent_conversation>')[0], /winter coats/, 'the message itself is not repeated');
+  assert.match(text(s.mcp()[0].result.content), /being answered there/);
+  assert.equal(s.events.find((e) => e.type === 'done' && e.branched)?.chatId, s.id);
+});
+
+test('automatic branching asks if it should, and stays when told to', async (t) => {
+  const go = { tool: 'start_branch', input: { title: 'Coats' } };
+  const s = await setup(t, [[go, { text: 'one' }], [go, go, { text: 'Coats, here.' }], [go, { tool: 'start_branch', input: { title: 'Jackets' } }, { slow: 'Over there.', delay: 60 }], [{ text: 'Jackets.' }], [go, { text: 'off' }]], { onEvent: answerWith('No', 'ok but call it Jackets') });
+  s.settings.autoBranch = 'ask';
+  for (const m of ['belts', 'coats', 'coats please']) { await s.agent.send(s.id, { text: m }); await finished(s); }
+  const said = s.mcp().map((m) => text(m.result.content));
+  assert.match(said[0], /only just started/);
+  assert.match(said[1], /wants to stay/);
+  assert.match(said[2], /wants to stay/, 'not asked twice');
+  assert.match(said[3], /answered: "ok but call it Jackets"/);
+  assert.match(said[4], /new branch "Jackets"/);
+  assert.deepEqual(s.events.filter((e) => e.type === 'branched').map((e) => [e.title, e.undo]), [['Jackets', false]]);
+  assert.equal(s.events.filter((e) => e.type === 'prompt' && e.prompt).length, 2);
+  s.settings.autoBranch = 'off';
+  await s.agent.send(s.id, { text: 'x' });
+  assert.match(text(s.mcp().at(-1).result.content), /is off/);
+});
+
 test('finishing a branch gives its result to the parent; writing in it opens it again', async (t) => {
   const s = await setup(t, [
     [{ text: 'Bought them.' }], [{ error: "You've hit your limit" }],
