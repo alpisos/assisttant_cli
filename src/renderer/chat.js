@@ -1,4 +1,4 @@
-import { $, ago, attempt, call, h, markdown, menu, palette, ask, toast } from './util.js';
+import { $, ago, attempt, call, choose, h, markdown, menu, palette, ask, toast } from './util.js';
 
 /** The open chat. `live` holds what is streaming and not yet in `messages`. */
 export const C = { id: null, title: '', messages: [], undo: {}, usage: {}, running: false, status: '', prompt: null, queued: [], errors: [], live: freshLive(), attached: [] };
@@ -16,6 +16,7 @@ const VERBS = {
   browser_open: ['Browse', (i) => i.url], browser_read: ['Read page', () => ''], browser_click: ['Click', (i) => i.purpose], browser_type: ['Type', (i) => i.text],
   browser_screenshot: ['Screenshot', () => ''], browser_images: ['See pictures', () => ''], drive_search: ['Search Drive', (i) => i.query || 'recent files'], drive_read: ['Read from Drive', (i) => i.file_id],
   drive_create: ['Create in Drive', (i) => i.name], drive_update: ['Update in Drive', (i) => i.file_id],
+  use_context: ['Use context', (i) => (i.numbers ?? []).map((n) => `#${n}`).join(', ') || 'none'], share_context: ['Share context', (i) => `#${i.number}`],
   save_context: ['Save context', (i) => i.title], remove_context: ['Remove context', (i) => `#${i.number}`],
   search_chats: ['Search chats', (i) => i.query], read_chat: ['Read chat', (i) => `from message ${i.message}`],
   web_search: ['Search web', (i) => i.query], web_fetch: ['Read web', (i) => i.url],
@@ -340,6 +341,7 @@ export function newChat() {
   openSteps.clear();
   renderChat();
   renderWork();
+  app.onChats();
   $('#input').focus();
 }
 
@@ -352,17 +354,59 @@ export async function openChat(id, message = -1) {
     openSteps.clear();
     renderChat();
     renderWork();
+    app.onChats();
     $('#log').scrollTop = $('#log').scrollHeight;
     const found = message >= 0 && $(`#log [data-message="${message}"]`);
     if (found) { found.classList.add('found'); found.scrollIntoView({ block: 'center' }); }
   });
 }
 
-async function refreshChat(id) {
+/** Steps that Claude does for a chat without a message. The chat is opened, so its progress shows. */
+async function runOn(id, name) {
   if (id !== C.id) await openChat(id);
   C.errors = [];
-  await attempt(() => call('refreshChat', id));
+  await attempt(() => call(name, id));
 }
+
+/** Start a chat from another one, at one of its messages or at its end. */
+async function branch(id, message = -1) {
+  const title = await ask('What is the new branch about?', { value: '', action: 'Create' });
+  if (!title) return;
+  await attempt(async () => { await openChat(await call('branchChat', id, title, message)); $('#input').focus(); });
+}
+
+async function renameChat(chat) {
+  const title = await ask('Chat name', { value: chat.title, action: 'Rename' });
+  if (title) await attempt(async () => { await call('renameChat', chat.id, title); if (chat.id === C.id) { C.title = title; renderChat(); } });
+}
+
+async function removeChat(id) {
+  const chat = await listed(id);
+  if (!chat) return;
+  const later = 'You can restore it for 30 days, under Deleted in the Sessions tab.';
+  const how = chat.branches
+    ? await choose(`Delete "${chat.title}"? If you delete only this chat, its branches move up a level. ${later}`, [['Only this chat', 'one'], [`Also its ${chat.branches === 1 ? 'branch' : `${chat.branches} branches`}`, 'all']])
+    : await ask(`Delete "${chat.title}"? ${later}`, { action: 'Delete' });
+  if (how) await attempt(async () => { if ((await call('deleteChat', id, how === 'all')).includes(C.id)) newChat(); });
+}
+
+const listed = async (id) => (await attempt(() => call('chats')))?.find((c) => c.id === id);
+const chatActions = (chat) => [
+  ['Open context', () => app.openContext(chat.id, chat.title)],
+  ['New branch', () => branch(chat.id)],
+  ...(!chat.branch ? [] : [chat.finished ? ['Reopen', () => attempt(() => call('reopenChat', chat.id))] : ['Finish', () => runOn(chat.id, 'finishChat')]]),
+  ['Refresh now', () => runOn(chat.id, 'refreshChat')],
+  ['Rename', () => renameChat(chat)],
+  ['Delete', () => removeChat(chat.id)],
+];
+
+/** The right-click menu of a chat, the same everywhere. */
+export async function chatMenu(id, x, y) {
+  const chat = await listed(id);
+  if (chat) menu(chatActions(chat), x, y);
+}
+chatMenu.rename = renameChat;
+chatMenu.remove = removeChat;
 
 async function retry() {
   C.errors = [];
@@ -421,13 +465,7 @@ export function showHistory() {
   palette('Search all your chats', async (query) => {
     const [list, hits] = await Promise.all([call('chats'), query.length > 1 ? call('searchChats', query) : []]);
     const titles = list.filter((c) => c.title.toLowerCase().includes(query.toLowerCase())).map((c) => [
-      c.title, () => openChat(c.id), c.running ? 'running' : c.conflict ? 'conflict copy' : ago(c.updated),
-      [
-        ['Open context', () => app.openContext(c.id, c.title)],
-        ['Refresh now', () => refreshChat(c.id)],
-        ['Rename', async () => { const t = await ask('Chat name', { value: c.title, action: 'Rename' }); if (t) { await attempt(() => call('renameChat', c.id, t)); if (c.id === C.id) { C.title = t; renderChat(); } } }],
-        ['Delete', async () => { if (await ask(`Delete the chat "${c.title}"? It is removed from your other computers too.`, { action: 'Delete' })) { await attempt(async () => { await call('deleteChat', c.id); if (c.id === C.id) newChat(); }); } }],
-      ],
+      c.title, () => openChat(c.id), c.running ? 'running' : c.conflict ? 'conflict copy' : ago(c.updated), chatActions(c),
     ]);
     return [...titles.slice(0, 20), ...hits.map((hit) => [hit.text, () => openChat(hit.chat, hit.i), `${hit.title}, ${ago(hit.updated)}`])];
   });
@@ -451,9 +489,12 @@ export function initChat(hooks) {
   $('#stop').addEventListener('click', () => call('stop', C.id));
   $('#new-chat').addEventListener('click', newChat);
   $('#chat-title').addEventListener('click', showHistory);
-  $('#chat-title').addEventListener('contextmenu', (e) => {
-    if (!C.id) return;
-    menu([['Open context', () => app.openContext(C.id, C.title)], ['Refresh now', () => refreshChat(C.id)], ['Rename chat', async () => { const t = await ask('Chat name', { value: C.title, action: 'Rename' }); if (t) await attempt(async () => { await call('renameChat', C.id, t); C.title = t; renderChat(); }); }]], e.clientX, e.clientY);
+  $('#chat-title').addEventListener('contextmenu', (e) => { if (C.id) chatMenu(C.id, e.clientX, e.clientY); });
+  $('#log').addEventListener('contextmenu', (e) => {
+    const message = /** @type {HTMLElement} */ (e.target).closest('[data-message]');
+    if (!message || !C.id || String(getSelection())) return; // selected text gets the Copy menu
+    e.preventDefault();
+    menu([['Branch from here', () => branch(C.id, Number(message.dataset.message))]], e.clientX, e.clientY);
   });
   $('#attach').addEventListener('click', () => attempt(async () => attach(await call('pickFiles', 'Inbox'))));
   const panel = $('#chat');

@@ -71,9 +71,17 @@ export const TOOLS = [
     text: str('What to keep, usually one to three sentences'),
     number: { type: 'integer', description: 'The item to update. Leave out to add a new one.' },
   }, ['title', 'text']),
-  tool('remove_context', 'Remove a context item that is wrong or no longer matters.', { number: { type: 'integer', description: 'The number of the item' } }, ['number']),
+  tool('remove_context', 'Remove a context item from this chat because it is wrong or no longer matters. Other chats that use it keep it.', { number: { type: 'integer', description: 'The number of the item' } }, ['number']),
+  tool('use_context', 'Add context items of other chats in this session to this chat, by number, and read them. In a new branch, call it first with the items of the parent that the branch needs, or with an empty list if it needs none.', {
+    numbers: { type: 'array', items: { type: 'integer' }, description: 'The numbers of the items' },
+  }, ['numbers']),
+  tool('share_context', 'Give a context item of this chat to its parent or to a branch that needs it. Later changes to the item reach every chat that has it.', {
+    number: { type: 'integer', description: 'The number of the item' },
+    chats: { type: 'array', items: { type: 'string' }, description: 'Chat ids, or "parent"' },
+  }, ['number', 'chats']),
   tool('search_chats', 'Search the saved messages of this chat, including tool results and messages you can no longer see. Finds messages that contain every word. Use read_chat to read around a match.', {
     query: str('One or a few words that would appear together'),
+    chat: str('Chat id to search instead of this chat, such as the parent'),
     everywhere: { type: 'boolean', description: 'Search all chats instead. Only when the user refers to something from another chat.' },
   }, ['query']),
   tool('read_chat', 'Read saved messages by number, as found with search_chats.', {
@@ -412,8 +420,27 @@ export class Toolbox {
     return { content: `Removed #${item.n} ${item.title}`, undo };
   }
 
-  async search_chats({ query, everywhere = false }, ctx) {
-    const hits = await this.deps.chats().search(query, everywhere ? {} : { only: ctx.chatId, tools: true });
+  async use_context({ numbers }, ctx) {
+    const items = await this.deps.context().use(ctx.chatId, numbers);
+    for (const item of items) ctx.seen?.(item);
+    ctx.picked?.();
+    if (items.length) this.deps.libraryChanged();
+    return items.length ? `This chat now has:\n${items.map(describeItem).join('\n')}` : 'No items added.';
+  }
+
+  async share_context({ number, chats }, ctx) {
+    const item = await this.#item(ctx, number);
+    const { parent, branches } = await this.deps.chats().family(ctx.chatId);
+    const near = [...(parent ? [parent] : []), ...branches];
+    const to = chats.map((c) => (c === 'parent' ? parent : near.find((n) => n.id === c)));
+    if (!to.length || to.some((c) => !c)) throw new Error(near.length ? `Choose from: ${near.map((n) => `${n.id} "${n.title}"`).join(', ')}` : 'This chat has no parent and no branches.');
+    const { undo } = await this.deps.context().share(ctx.chatId, item.id, to.map((c) => c.id));
+    this.deps.libraryChanged();
+    return { content: `Gave #${item.n} ${item.title} to ${to.map((c) => `"${c.title}"`).join(', ')}`, undo };
+  }
+
+  async search_chats({ query, chat = '', everywhere = false }, ctx) {
+    const hits = await this.deps.chats().search(query, everywhere ? {} : { only: chat || ctx.chatId, tools: true });
     return hits.map((h) => `${everywhere ? `chat ${h.chat} "${h.title}", ` : ''}message ${h.i}, ${h.who}: ${h.text}`).join('\n') || 'No matches. Try fewer or other words.';
   }
 

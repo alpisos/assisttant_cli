@@ -10,11 +10,12 @@ export class ContextTab {
   mount(pane) {
     this.pane = pane;
     this.list = h('div', { class: 'items' });
+    this.rest = h('div', {});
     pane.replaceChildren(
       h('div', { class: 'toolbar' }, h('button', { onclick: () => this.add() }, 'Add item')),
       h('div', { class: 'scroll context' },
         h('p', { class: 'dim' }, 'Lasting facts and decisions from this chat. Assistttant keeps them up to date, and you can edit them. What every chat should know belongs in Memory.md.'),
-        this.list),
+        this.list, this.rest),
     );
     this.load();
   }
@@ -22,8 +23,10 @@ export class ContextTab {
   onLibrary() { if (!this.list.contains(document.activeElement)) this.load(); }
 
   async load() {
-    const items = await attempt(() => call('context', this.chatId));
+    const [items, others] = await attempt(() => Promise.all([call('context', this.chatId), call('otherContext', this.chatId)])) ?? [];
     if (!items || this.list.contains(document.activeElement)) return;
+    this.rest.replaceChildren(...(others.length ? [h('p', { class: 'dim' }, 'Other items in this session, which this chat does not use:'),
+      ...others.map((i) => h('div', { class: 'other', title: i.text }, h('button', { onclick: async () => { await attempt(() => call('useContext', this.chatId, i.n)); this.load(); } }, 'Use here'), ` #${i.n} ${i.title}`))] : []));
     this.list.replaceChildren(...(items.length ? items.map((i) => this.card(i)) : [h('p', { class: 'empty' }, 'No items yet. They appear as the chat settles things worth keeping.')]));
   }
 
@@ -50,7 +53,7 @@ export class ContextTab {
           if ((await attempt(async () => { await call('removeContext', this.chatId, item.id); return true; })) !== true) return;
         }
         el.remove();
-      } }, '×')), text);
+      } }, '×')), text, item.alsoIn?.length ? h('div', { class: 'dim' }, `Also used by ${item.alsoIn.join(', ')}`) : null);
     return el;
   }
 

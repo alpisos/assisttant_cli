@@ -10,7 +10,7 @@ import {
 import { Agent, claudeStatus, EFFORTS, findClaude, MODELS } from './agent.js';
 import { McpBridge } from './mcp.js';
 import { Browser } from './browser.js';
-import { ChatStore, Reminders } from './chats.js';
+import { baseId, ChatStore, Reminders } from './chats.js';
 import { ContextItems } from './context.js';
 import { DriveBackend, Google } from './google.js';
 import { extOf, Library, looksBinary, safeName } from './library.js';
@@ -90,6 +90,18 @@ async function lightenChats() {
     lightening = false;
   }
 }
+
+/** Remove chats that were deleted 30 days ago for good. */
+async function purge(ids) {
+  for (const id of ids) {
+    if (chats.open.has(id)) continue;
+    await context.forget(id); // first, while the chat still tells its session
+    await chats.remove(id);
+  }
+  if (ids.length) treeChanged();
+}
+
+function treeChanged() { emit({ type: 'chats', changed: [] }); touch(); }
 
 function touch() {
   if (!backend) return;
@@ -256,12 +268,30 @@ const api = {
     const chat = await chats.load(id);
     return { ...chat, run: agent.state(id) };
   },
-  renameChat: async (id, title) => { await chats.rename(id, title); touch(); },
-  deleteChat: async (id) => { await chats.remove(id); await context.forget(id); touch(); },
+  renameChat: async (id, title) => { await chats.rename(id, title); treeChanged(); },
+  sessions: async () => (await chats.tree()).map((c) => {
+    const run = agent.state(c.id);
+    return { ...c, status: run.prompt ? 'waiting for you' : run.running ? 'running' : '' };
+  }),
+  branchChat: async (id, title, message = -1) => {
+    const chat = await chats.branch(id, { title, message, device: settings.get('deviceName') });
+    treeChanged();
+    return chat.id;
+  },
+  finishChat: (id) => agent.finish(id),
+  reopenChat: async (id) => { await chats.mark(id, { finished: undefined }); treeChanged(); },
+  deleteChat: async (id, withBranches = false) => { const ids = await chats.discard(id, withBranches); treeChanged(); return ids; },
+  restoreChat: async (id) => { await chats.restore(id); treeChanged(); },
+  purgeChat: async (id) => purge(await chats.deletedWith(id)),
   searchChats: (query) => chats.search(query),
   refreshChat: (id) => agent.refresh(id),
   // context items
-  context: (id) => context.list(id),
+  context: async (id) => {
+    const titles = new Map((await chats.list()).map((c) => [c.id, c.title]));
+    return (await context.list(id)).map(({ chats: users, ...item }) => ({ ...item, alsoIn: users.filter((c) => c !== baseId(id) && titles.has(c)).map((c) => titles.get(c)) }));
+  },
+  otherContext: async (id) => (await context.others(id)).map(({ n, title, text }) => ({ n, title, text })),
+  useContext: async (id, n) => { await context.use(id, [n]); touch(); },
   saveContext: async (id, { id: itemId = '', title, text, updated }) => {
     const now = itemId && (await context.list(id)).find((i) => i.id === itemId);
     if (now && now.updated !== updated) return { conflict: true, item: now };
@@ -562,7 +592,7 @@ app.whenReady().then(async () => {
     library = new Library(fallback, path.join(data, 'history'));
   }
   chats = new ChatStore(library);
-  context = new ContextItems(library);
+  context = new ContextItems(library, (id) => chats.sessionOf(id));
   reminders = new Reminders(library);
   google = new Google({ secrets, openExternal: (url) => shell.openExternal(url) });
   protocol.handle('library', serveLibrary);
@@ -577,13 +607,15 @@ app.whenReady().then(async () => {
   await bridge.start();
   agent = new Agent({
     chats: () => chats, settings: () => settings.all(), toolbox, context: contextFor, emit: onAgentEvent,
-    items: (id) => context.list(id), memory: () => fsp.readFile(path.join(library.root, 'Memory.md'), 'utf8').catch(() => ''),
+    items: (id) => context.list(id), others: (id) => context.others(id), family: (id) => chats.family(id), result: (...args) => context.result(...args), memory: () => fsp.readFile(path.join(library.root, 'Memory.md'), 'utf8').catch(() => ''),
     bridge, claude: (custom) => findClaude(custom), cwd: () => library.root,
-    saved: () => { emit({ type: 'chats', changed: [] }); touch(); },
+    saved: treeChanged,
   });
   engine = new SyncEngine({ library, stateFile: path.join(data, 'sync-state.json'), device: settings.get('deviceName'), isBusy: (rel) => chats.isBusy(rel), pictureUse: (leaving) => chats.pictureUse(leaving) });
   makeBackend();
-  syncNow().then(lightenChats).catch((err) => console.error(err));
+  const purgeExpired = async () => purge(await chats.expired());
+  syncNow().then(lightenChats).then(purgeExpired).catch((err) => console.error(err));
+  setInterval(() => purgeExpired().catch((err) => console.error(err)), 6 * 3_600_000);
   watchLibrary();
   setupTray();
   win.webContents.once('did-finish-load', registerHotkey);

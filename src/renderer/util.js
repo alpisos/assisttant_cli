@@ -142,6 +142,18 @@ export function palette(placeholder, find) {
   refresh();
 }
 
+/** Ask to pick one of a few actions: [label, value]. Resolves to its value, or null. */
+export function choose(message, options) {
+  return new Promise((resolve) => {
+    let result = null;
+    const cancel = h('button', { type: 'button', onclick: closePopup }, 'Cancel');
+    openPopup(h('div', { class: 'popup center dialog', role: 'dialog', 'aria-label': message }, h('p', {}, message),
+      h('div', { class: 'choices' }, cancel, options.map(([label, value]) => h('button', { type: 'button', onclick: () => { result = value; closePopup(); } }, label)))),
+    { modal: true, onclose: () => resolve(result) });
+    cancel.focus();
+  });
+}
+
 /** Ask for a line of text (`value` set) or a yes/no. Resolves to the text, true, or null. */
 export function ask(message, { value, action = 'OK' } = {}) {
   return new Promise((resolve) => {

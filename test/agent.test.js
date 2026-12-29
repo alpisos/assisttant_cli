@@ -6,7 +6,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Agent, claudeArgs, claudeEnv, normalize, repairHistory, SYSTEM, toolName, transcript } from '../src/main/agent.js';
 import { ChatStore, Reminders } from '../src/main/chats.js';
-import { ContextItems } from '../src/main/context.js';
+import { ContextItems, describeItem } from '../src/main/context.js';
 import { Library } from '../src/main/library.js';
 import { McpBridge } from '../src/main/mcp.js';
 import { isPrivateHost, runShell, Toolbox, TOOLS, validate } from '../src/main/tools.js';
@@ -24,7 +24,7 @@ async function setup(t, script, { permissions = 'ask', onEvent = () => {}, devic
   await bridge.start();
   t.after(() => { bridge.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   const chats = new ChatStore(library);
-  const context = new ContextItems(library);
+  const context = new ContextItems(library, (chatId) => chats.sessionOf(chatId));
   const events = [];
   const trashed = [];
   const toolbox = new Toolbox({
@@ -37,7 +37,7 @@ async function setup(t, script, { permissions = 'ask', onEvent = () => {}, devic
     chats: () => chats, settings: () => settings, toolbox, bridge,
     claude: () => [process.execPath, FAKE], cwd: () => library.root,
     context: async () => 'Time: now', saved() {}, refreshAt: 1000, // the fake reports 1060 tokens
-    items: (chatId) => context.list(chatId), memory: async () => 'Likes tea',
+    items: (chatId) => context.list(chatId), others: (chatId) => context.others(chatId), family: (chatId) => chats.family(chatId), result: (...args) => context.result(...args), memory: async () => 'Likes tea',
     emit: (e) => { events.push(e); onEvent(e, agent, id); },
   });
   const chat = chats.create(device);
@@ -379,6 +379,92 @@ test('refresh by hand works with Auto-refresh off', async (t) => {
   await s.agent.refresh(s.id);
   assert.equal(s.runs().length, 2);
   assert.match(s.events.findLast((e) => e.type === 'notice').message, /already starts fresh/);
+});
+
+test('a new branch sees what its parent knows, picks its items, and passes on what matters', async (t) => {
+  const s = await setup(t, [
+    [{ text: 'You like velvet.' }], [{ text: 'Later talk.' }],
+    [{ tool: 'use_context', input: { numbers: [2, 7] } }, { tool: 'use_context', input: { numbers: [2] } }, { tool: 'save_context', input: { title: 'Boots', text: 'Doc Martens, 42' } },
+      { tool: 'share_context', input: { number: 3, chats: ['nobody'] } }, { tool: 'share_context', input: { number: 3, chats: ['parent'] } }, { text: 'Found them.' }],
+    [{ text: 'three' }], [{ text: 'four' }],
+  ]);
+  await s.context.save(s.id, { title: 'Taste', text: 'Velvet and lace' });
+  await s.context.save(s.id, { title: 'Shoe size', text: '42' });
+  await s.agent.send(s.id, { text: 'what do I like' });
+  await s.agent.send(s.id, { text: 'tell me more' });
+  const { id } = await s.chats.branch(s.id, { title: ' Black\n boots ', message: 1, device: 'pc' });
+  await s.agent.send(id, { text: 'find boots' });
+  assert.deepEqual(s.errors(), []);
+  const first = text(s.inputs()[2]);
+  assert.match(first, /"Black boots", is a branch of "what do I like" \(chat id [^)]+\)[^]*Context items of the parent[^]*#1 Taste: Velvet and lace[^]*#2 Shoe size: 42[^]*<parent_conversation>[^]*You like velvet/);
+  assert.doesNotMatch(first, /Later talk|With your first message|Context items of this chat/, 'only up to the message it branched from');
+  const [wrong, used, , stranger, shared] = s.mcp().map((m) => text(m.result.content));
+  assert.match(wrong, /no item #7/);
+  assert.match(used, /#2 Shoe size: 42/);
+  assert.match(stranger, /Choose from: .*"what do I like"/);
+  assert.match(shared, /Gave #3 Boots to "what do I like"/);
+  assert.deepEqual((await s.context.list(id)).map((i) => i.n), [2, 3]);
+  assert.deepEqual((await s.context.list(s.id)).map((i) => i.n), [1, 2, 3]);
+  assert.equal((await s.chats.load(id)).pick, undefined);
+
+  await s.agent.send(id, { text: 'and?' });
+  assert.doesNotMatch(text(s.inputs()[3]), /chat_context/, 'nothing new for the branch');
+  await s.agent.send(s.id, { text: 'back here' });
+  assert.match(text(s.inputs()[4]), /#3 Boots: Doc Martens, 42[^]*Branches of this chat: "Black boots"/, 'the parent hears of the item and the branch');
+});
+
+test('a branch that never chose its items still sees them all; titles of new ones follow', async (t) => {
+  const s = await setup(t, [[{ text: 'one' }], [{ text: 'two' }], [{ text: 'three' }]]);
+  await s.context.save(s.id, { title: 'Taste', text: 'Velvet' });
+  const { id } = await s.chats.branch(s.id, { title: 'B', device: 'pc' });
+  await s.agent.send(id, { text: 'a' });
+  await s.context.save(s.id, { title: 'Budget', text: '500 TL' });
+  await s.agent.send(id, { text: 'b' });
+  assert.match(text(s.inputs()[1]), /titles only[^]*#2 Budget\n/);
+  assert.doesNotMatch(text(s.inputs()[1]), /500 TL|Taste/);
+  fs.writeFileSync(s.files.sessions, ''); // another computer
+  await s.agent.send(id, { text: 'c' });
+  assert.match(text(s.inputs().at(-1)), /Before anything else[^]*#1 Taste: Velvet[^]*Assistant: two/);
+});
+
+test('finishing a branch gives its result to the parent; writing in it opens it again', async (t) => {
+  const s = await setup(t, [
+    [{ text: 'Bought them.' }], [{ error: "You've hit your limit" }],
+    [{ tool: 'run_command', input: { command: 'echo no', purpose: 'x' } }, { text: 'Bought black boots, size 42.' }],
+    [{ text: 'Returned.' }], [{ text: 'Returned the boots.' }],
+  ], { permissions: 'trust' });
+  await s.agent.finish(s.id);
+  assert.match(s.errors()[0], /Only a branch/);
+  const { id } = await s.chats.branch(s.id, { title: 'Boots', device: 'pc' });
+  await s.agent.send(id, { text: 'buy' });
+  await s.agent.finish(id);
+  const failed = s.events.findLast((e) => e.type === 'error');
+  assert.ok(/limit/.test(failed.message) && failed.final, 'explained, without a Retry button');
+  assert.equal((await s.chats.load(id)).finished, undefined);
+
+  fs.writeFileSync(s.files.sessions, ''); // Claude Code forgot the conversation, so it gets all of it again
+  await s.agent.finish(id);
+  assert.match(text(s.inputs().at(-1)), /Assistant: Bought them[^]*finishing this chat/);
+  assert.equal(s.mcp()[0].result.isError, true, 'nothing else can happen while finishing');
+  let chat = await s.chats.load(id);
+  assert.ok(chat.finished);
+  assert.match(chat.messages.at(-1).content, /as context item #1:\nBought black boots, size 42/);
+  assert.doesNotMatch(JSON.stringify(chat.messages), /app_request/);
+  assert.deepEqual((await s.context.list(s.id)).map(describeItem), ['#1 Result of "Boots": Bought black boots, size 42.']);
+
+  await s.agent.send(id, { text: 'send them back' });
+  chat = await s.chats.load(id);
+  assert.equal(chat.finished, undefined);
+  await s.agent.finish(id);
+  assert.deepEqual((await s.context.list(s.id)).map(describeItem), ['#1 Result of "Boots": Returned the boots.'], 'updated, not added again');
+});
+
+test('a branch without a conversation finishes without asking Claude', async (t) => {
+  const s = await setup(t, []);
+  const { id } = await s.chats.branch(s.id, { title: 'Empty', device: 'pc' });
+  await s.agent.finish(id);
+  assert.deepEqual([s.runs().length, s.errors().length], [0, 0]);
+  assert.ok((await s.chats.load(id)).finished);
 });
 
 test('the assistant can find and read what is no longer in view', async (t) => {

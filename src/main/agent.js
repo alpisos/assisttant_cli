@@ -27,9 +27,18 @@ This is from the app, not the user. This chat has become long, so from the next 
 1. Go through the whole conversation and compare it with the context items. Save every lasting fact, preference, decision and result that is missing, with exact names, numbers, links and file paths. Update items that are out of date and remove wrong ones. Keep related facts together in one item. Leave out what Memory.md already says and what no longer matters.
 2. Then reply with the handoff note only, in at most 200 words: what the user is working on, what is done, what is still open and what you offered or promised. The user does not see it.
 
-Only save_context and remove_context work during this step.
+Only save_context, remove_context and share_context work during this step.
 </app_request>`;
-const REFRESH_TOOLS = new Set(['save_context', 'remove_context']);
+const QUIET_TOOLS = new Set(['save_context', 'remove_context', 'share_context']);
+
+const finishRequest = (parent) => `<app_request>
+This is from the app, not the user. The user is finishing this chat, which is a branch of "${parent.title}". Do two things:
+
+1. Give the parent the context items it needs from here with share_context: facts, decisions and results that matter outside this branch. Save missing ones first with save_context. Leave out what only mattered here.
+2. Then reply with the result of this branch only, in at most 100 words: what was decided, made or found, with exact names, numbers, links and file paths, and what is still open. It becomes a context item of the parent.
+
+Only save_context, remove_context and share_context work during this step.
+</app_request>`;
 
 // Fixed text: Claude Code records it once per conversation. Anything that varies goes in the user message.
 export const SYSTEM = `You are Assistttant, a personal assistant in a desktop app on the user's own computer.
@@ -41,6 +50,8 @@ The library is a folder that holds the user's notes, images, links and documents
 Use the app's tools (the ones from the assistttant server) for files, commands, the web tab, Google Drive, reminders and memory: they keep undo history and ask the user before sensitive steps. Use WebSearch and WebFetch for ordinary web reading. The Read tool only opens files that another tool result says it saved for you, such as a PDF.
 
 Each chat has numbered context items: its lasting facts, preferences, decisions and results. Save them with save_context when something is settled, usually once near the end of a task, and update an item when it changes. Do not save passing details, and do not mention it unless asked. What every chat should know goes to Memory.md with remember instead. In a long chat you may no longer see the older messages: before you say that you do not know something from this chat, or ask the user to repeat it, look for it with search_chats.
+
+A chat can have branches: chats started from it for one part of the work. Together they form a session with one numbered list of context items, and each chat uses only the items it needs. If <chat_context> shows items of the parent to choose from, first call use_context with the ones this branch needs. When you save or change something that the parent or a branch needs too, pass it on with share_context.
 
 Finish the whole task before you reply. If a small detail is unclear, choose the sensible option and say what you chose. Use ask_user when the choice is really the user's. The app itself asks for approval before commands, deletions and other sensitive steps, so call the tool without asking first. If the user declines a step, do not try to get the same result another way; ask or move on.
 
@@ -186,7 +197,9 @@ export class Agent {
   /**
    * deps: chats(), settings(), toolbox, bridge (McpBridge), claude() -> path,
    * cwd() -> library folder, context(extra) -> string, memory() -> string,
-   * items(chatId) -> context items, emit(event), saved(chat)
+   * items(chatId) -> context items, others(chatId) -> the other items of its session,
+   * family(chatId) -> { parent, branches }, result(chatId, parentId, { id, title, text }) -> item,
+   * emit(event), saved(chat)
    */
   constructor(deps) {
     this.deps = deps;
@@ -217,6 +230,9 @@ export class Agent {
       const chat = await this.deps.chats().load(chatId);
       this.deps.chats().open.set(chatId, chat);
       repairHistory(chat.messages);
+      // Writing in a finished or deleted chat takes it up again.
+      delete chat.finished;
+      delete chat.deleted;
       if (!chat.title) chat.title = (text || 'Image').replace(/\s+/g, ' ').trim().slice(0, 60);
       this.#emit(chatId, { type: 'title', title: chat.title });
       const start = async () => [{ type: 'text', text: `<app_context>\n${await this.deps.context(extra)}\n</app_context>` }];
@@ -270,8 +286,37 @@ export class Agent {
       }
       await this.#refresh(chat, run, true);
     } catch (err) {
-      this.#fail(chatId, run, err);
+      this.#fail(chatId, run, err, { final: true });
     } finally {
+      await this.#end(chatId, run);
+    }
+  }
+
+  /** Finish a branch: Claude writes its result, which becomes a context item of the parent. */
+  async finish(chatId) {
+    if (this.runs.has(chatId)) throw new Error('Wait until the task is finished.');
+    const run = this.#begin(chatId);
+    try {
+      const chat = await this.deps.chats().load(chatId);
+      this.deps.chats().open.set(chatId, chat);
+      const { parent } = await this.deps.family(chatId);
+      if (!parent) throw new Error('Only a branch can be finished.');
+      if (chat.messages.some((m) => m.role === 'assistant')) {
+        this.#status(chatId, run, 'Writing the result');
+        run.quiet = { note: '' };
+        await this.#loop(chat, run, [{ type: 'text', text: finishRequest(parent) }]);
+        const text = run.quiet.note.trim();
+        if (!text) throw new Error('Claude did not write a result.');
+        const item = await this.deps.result(chatId, parent.id, { id: chat.result, title: `Result of "${chat.title}"`.slice(0, 80), text });
+        (chat.session.seen ??= {})[item.id] = item.updated;
+        chat.result = item.id;
+        await this.#push(chat, { role: 'note', at: item.updated, content: `Finished. "${parent.title}" now has the result as context item #${item.n}:\n${item.text}` });
+      }
+      chat.finished = new Date().toISOString();
+    } catch (err) {
+      this.#fail(chatId, run, err, { final: true });
+    } finally {
+      run.quiet = null;
       await this.#end(chatId, run);
     }
   }
@@ -308,10 +353,11 @@ export class Agent {
     if (chat) this.deps.saved(chat);
   }
 
-  #fail(chatId, run, err) {
+  /** `final`: pressing Retry would not repeat this step. */
+  #fail(chatId, run, err, { final = false } = {}) {
     if (run.abort.signal.aborted || err instanceof Stopped) return;
     run.failed = true;
-    this.#emit(chatId, { type: 'error', ...explain(err?.message ?? err) });
+    this.#emit(chatId, { type: 'error', ...explain(err?.message ?? err), final });
   }
 
   #emit(chatId, event) { this.deps.emit({ chatId, ...event }); }
@@ -325,19 +371,40 @@ export class Agent {
 
   #resumable(chat) { return Boolean(chat.session?.id && chat.session.device === this.deps.settings().deviceName); }
 
+  /** The chats next to this one and the items it does not use, so Claude knows what else there is. */
+  async #around(chat) {
+    const { parent, branches } = await this.deps.family(chat.id);
+    const name = (c) => `"${c.title}" (chat id ${c.id}${c.finished ? ', finished' : ''})`;
+    const family = [
+      parent && `This chat, "${chat.title}", is a branch of ${name(parent)}.`,
+      branches.length && `Branches of this chat: ${branches.map(name).join(', ')}.`,
+    ].filter(Boolean).join('\n');
+    return { parent, family, others: await this.deps.others(chat.id) };
+  }
+
   /** What Claude needs to know when it does not have this conversation yet: a new chat, a refreshed one, or another computer. */
-  async #opening(chat) {
+  async #opening(chat, said) {
     const items = await this.deps.items(chat.id);
-    chat.session.seen = Object.fromEntries(items.map((i) => [i.id, i.updated]));
+    const { parent, family, others } = await this.#around(chat);
+    // Until Claude has chosen, a new branch sees everything its parent has.
+    const choices = chat.pick && parent ? (await this.deps.items(parent.id)).filter((i) => !items.some((own) => own.id === i.id)) : [];
+    const elsewhere = others.filter((i) => !choices.some((c) => c.id === i.id));
+    Object.assign(chat.session, { seen: Object.fromEntries(items.map((i) => [i.id, i.updated])), family, others: others.map((i) => i.id) });
     const memory = (await this.deps.memory()).trim();
     const about = [
       memory && `Memory.md, what the user asked you to remember:\n${memory.slice(0, 12_000)}`,
+      family,
       items.length && `Context items of this chat:\n${items.map(describeItem).join('\n').slice(0, 24_000)}`,
+      choices.length && `Context items of the parent. Before anything else, call use_context with the numbers this branch needs, judging by its title and the first message. Only those stay with this chat:\n${choices.map(describeItem).join('\n').slice(0, 24_000)}`,
+      elsewhere.length && `Other items in this session, titles only. use_context adds one to this chat:\n${titles(elsewhere)}`,
       chat.handoff && `Your handoff note from ${chat.handoff.at.slice(0, 16)}. Later messages may have moved on from it:\n${chat.handoff.text}`,
     ].filter(Boolean).join('\n\n');
-    const earlier = transcript(chat.messages.slice(0, -1), chat.handoff ? 24_000 : 60_000);
+    const origin = chat.from && !chat.handoff ? await this.deps.chats().load(chat.from.chat).catch(() => null) : null;
+    const before = origin ? transcript(origin.messages.slice(0, chat.from.message + 1), 8000) : '';
+    const earlier = transcript(said, chat.handoff ? 24_000 : 60_000);
     return [
       about && `<chat_context>\n${about}\n</chat_context>`,
+      before && `<parent_conversation>\nThe last part of "${origin.title}" (chat id ${chat.from.chat}) up to where this chat branched off. search_chats and read_chat with that id find the rest:\n\n${before}\n</parent_conversation>`,
       earlier && `<earlier_conversation>\nThis chat started before this session. What was said so far, without tool results. search_chats and read_chat find everything else:\n\n${earlier}\n</earlier_conversation>`,
     ].filter(Boolean).map((text) => ({ type: 'text', text }));
   }
@@ -349,8 +416,16 @@ export class Agent {
     const changed = items.filter((i) => seen[i.id] !== i.updated).map(describeItem);
     const gone = Object.keys(seen).filter((id) => seen[id] && !items.some((i) => i.id === id)).length;
     chat.session.seen = Object.fromEntries(items.map((i) => [i.id, i.updated]));
-    if (!changed.length && !gone) return [];
-    return [{ type: 'text', text: `<chat_context>\nContext items changed outside this conversation.${changed.length ? ` New or updated:\n${changed.join('\n')}` : ''}${gone ? `\nThe items are now: ${items.map((i) => `#${i.n} ${i.title}`).join(', ') || 'none'}` : ''}\n</chat_context>` }];
+    const { family, others } = await this.#around(chat);
+    const known = new Set([...(chat.session.others ?? []), ...Object.keys(seen)]);
+    const elsewhere = others.filter((i) => !known.has(i.id));
+    const news = [
+      (changed.length || gone) && `Context items changed outside this conversation.${changed.length ? ` New or updated:\n${changed.join('\n')}` : ''}${gone ? `\nThe items are now: ${items.map((i) => `#${i.n} ${i.title}`).join(', ') || 'none'}` : ''}`,
+      family !== (chat.session.family ?? '') && (family || 'This chat has no parent and no branches any more.'),
+      elsewhere.length && `New items in other chats of this session, titles only. use_context adds one to this chat:\n${titles(elsewhere)}`,
+    ].filter(Boolean);
+    Object.assign(chat.session, { family, others: others.map((i) => i.id) });
+    return news.length ? [{ type: 'text', text: `<chat_context>\n${news.join('\n\n')}\n</chat_context>` }] : [];
   }
 
   /**
@@ -393,7 +468,9 @@ export class Agent {
     let resume = this.#resumable(chat);
     for (let attempt = 0; ; attempt++) {
       if (!resume) chat.session = { id: randomUUID(), device };
-      const content = [...(resume ? await this.#news(chat) : await this.#opening(chat)), ...message];
+      // During a task the last saved message is the one being sent. A quiet step is not in the chat.
+      const said = run.quiet ? chat.messages : chat.messages.slice(0, -1);
+      const content = [...(resume ? await this.#news(chat) : await this.#opening(chat, said)), ...message];
       try {
         await this.#process(chat, run, content, resume);
         return;
@@ -580,11 +657,12 @@ export class Agent {
     (run.ran ??= new Set()).add(id);
     const result = { type: 'tool_result', tool_use_id: id };
     const problem = validate(name, input);
+    const seen = (item) => { (chat.session.seen ??= {})[item.id] = item.updated; };
     let content;
     if (run.quiet) {
-      const out = problem || !REFRESH_TOOLS.has(name)
-        ? { content: problem || 'Only save_context and remove_context work during this step.', isError: true }
-        : await this.deps.toolbox.run(name, input, { chatId: chat.id }).catch((err) => ({ content: err.message, isError: true }));
+      const out = problem || !QUIET_TOOLS.has(name)
+        ? { content: problem || 'Only save_context, remove_context and share_context work during this step.', isError: true }
+        : await this.deps.toolbox.run(name, input, { chatId: chat.id, seen }).catch((err) => ({ content: err.message, isError: true }));
       return { content: toMcp(out.content), isError: Boolean(out.isError) };
     }
     if (run.abort.signal.aborted) {
@@ -597,7 +675,8 @@ export class Agent {
       try {
         const out = await this.deps.toolbox.run(name, input, {
           chatId: chat.id,
-          seen: (item) => { (chat.session.seen ??= {})[item.id] = item.updated; },
+          seen,
+          picked: () => { delete chat.pick; },
           signal: run.abort.signal,
           output: (text) => this.#emit(chat.id, { type: 'tool-output', id, text }),
           approve: (request) => this.#approve(chat, run, request),
@@ -663,6 +742,8 @@ export class Agent {
     throw new Error(reply.text ? `The user declined this and said: ${reply.text}` : 'The user declined this.');
   }
 }
+
+const titles = (items) => items.map((i) => `#${i.n} ${i.title}`).join(', ').slice(0, 4000);
 
 function sameJson(a, b) {
   const norm = (v) => (Array.isArray(v) ? v.map(norm) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, norm(v[k])])) : v);

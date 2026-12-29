@@ -17,6 +17,9 @@ const isInline = (b) => b?.type === 'image' && b.source?.type === 'base64' && ty
 const imagesIn = (blocks) => (Array.isArray(blocks) ? blocks.flatMap((b) => (b?.type === 'image' ? [b] : b?.type === 'tool_result' ? imagesIn(b.content) : [])) : []);
 const chatImages = (chat) => (chat.messages ?? []).flatMap((m) => imagesIn(m.content));
 
+/** A sync conflict copy of a chat counts as the chat it came from. */
+export const baseId = (chatId) => chatId.split(' (conflict')[0];
+
 async function readJson(file) {
   return JSON.parse(await fsp.readFile(file, 'utf8'));
 }
@@ -49,10 +52,40 @@ function linesOf(messages, tools = false) {
   return out;
 }
 
+const MAKES_FILES = new Set(['write_file', 'edit_file', 'save_from_web', 'save_link', 'drive_read']);
+
+/** What a chat did with files, in order: ['attach', 'a.md, b.md'], ['add', path], ['remove', path] or ['move', from, to]. */
+function fileSteps(messages) {
+  const out = [];
+  const calls = new Map();
+  for (const m of messages) {
+    for (const b of typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : m.content ?? []) {
+      if (b.type === 'text' && m.role === 'user') {
+        const list = /(?:^|\n)\[Attached from the library: (.+)\]$/.exec(b.text ?? '');
+        if (list) out.push(['attach', list[1]]);
+      }
+      if (b.type === 'tool_use') calls.set(b.id, b);
+      const call = b.type === 'tool_result' && !b.is_error && calls.get(b.tool_use_id);
+      if (!call) continue;
+      if (MAKES_FILES.has(call.name)) {
+        const made = /^(?:Created|Replaced|Edited|Saved) (.+?)(?: \(\d+ (?:replacements?|bytes)\b.*\))?$/.exec(plain(b.content).split('\n')[0]);
+        if (made) out.push(['add', made[1]]);
+      }
+      if (call.name === 'move_file') out.push(['move', call.input.from, call.input.to]);
+      if (call.name === 'delete_file') out.push(['remove', call.input.path]);
+    }
+  }
+  return out;
+}
+
 /**
  * One JSON file per chat inside the library, so chats sync like any other file.
  * Pictures are separate files named after their content, so the same picture is
  * stored and synced once and a chat file stays small however many it shows.
+ *
+ * Chats form trees. A branch names its `parent`, and every chat of a tree has the
+ * same `tree` id, which stays the same when chats around it are moved or deleted.
+ * A chat without one is the start of its own.
  */
 export class ChatStore {
   constructor(library) {
@@ -132,6 +165,126 @@ export class ChatStore {
     });
   }
 
+  /** Change details other than messages. The chat keeps its place in lists sorted by time. */
+  async mark(id, patch) {
+    const file = this.#file(id);
+    await this.#inTurn(id, async () => {
+      const chat = this.open.get(id) ?? await readJson(file);
+      Object.assign(chat, patch);
+      await this.#lighten(chat);
+      await this.library.write(file, JSON.stringify(chat));
+      const now = this.open.get(id); // a task started meanwhile
+      if (now && now !== chat) Object.assign(now, patch);
+    });
+  }
+
+  /** The id shared by every chat in the same tree. */
+  async sessionOf(id) {
+    const chat = this.open.get(id) ?? (await this.#entries()).entries.find((e) => e.id === id);
+    return chat?.tree ?? baseId(id);
+  }
+
+  /** Start a chat from another one, at one of its messages or at its end. */
+  async branch(parentId, { title, message = -1, device }) {
+    const name = String(title).replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!name) throw new Error('A branch needs a name.');
+    const parent = await this.load(parentId);
+    const last = parent.messages.length - 1;
+    const chat = Object.assign(this.create(device), {
+      title: name,
+      parent: parentId,
+      tree: await this.sessionOf(parentId),
+      from: { chat: parentId, message: message >= 0 ? Math.min(message, last) : last },
+      pick: true, // Claude has not chosen the context items yet
+    });
+    chat.messages.push({ role: 'note', at: chat.created, content: `Branch of "${parent.title || 'New chat'}". With your first message, Assistttant picks the context items this chat needs.` });
+    await this.save(chat);
+    return chat;
+  }
+
+  /** The chats directly above and below a chat. */
+  async family(id) {
+    const live = (await this.#entries()).entries.filter((e) => !e.deleted);
+    const me = live.find((e) => e.id === id);
+    const name = (e) => ({ id: e.id, title: e.title, finished: Boolean(e.finished) });
+    const parent = me?.parent && live.find((e) => e.id === me.parent);
+    return { parent: parent ? name(parent) : null, branches: live.filter((e) => e.parent === id).map(name) };
+  }
+
+  /** Every chat with its place in the tree and the files that belong to it. */
+  async tree() {
+    const { entries } = await this.#entries();
+    return entries.map((e) => ({
+      id: e.id, title: e.title, updated: e.updated, parent: e.parent ?? null, finished: Boolean(e.finished), deleted: e.deleted ?? null,
+      conflict: e.id.includes('(conflict'), files: this.#files(e.steps),
+    }));
+  }
+
+  /** The files a chat was given, made or changed, as far as they still exist in the library. */
+  #files(steps) {
+    const rel = (p) => { try { return this.library.inside(p).rel; } catch { return ''; } };
+    const isFile = (p) => Boolean(p) && Boolean(fs.statSync(path.join(this.library.root, p), { throwIfNoEntry: false })?.isFile());
+    let found = new Set();
+    const within = (f, p) => Boolean(p) && (f === p || f.startsWith(`${p}/`));
+    for (const [kind, a, b] of steps) {
+      if (kind === 'add') found.add(rel(a));
+      if (kind === 'remove') { const gone = rel(a); found = new Set([...found].filter((f) => !within(f, gone))); }
+      if (kind === 'move') { const from = rel(a); const to = rel(b); found = new Set([...found].map((f) => (within(f, from) ? to && to + f.slice(from.length) : f))); }
+      if (kind === 'attach') {
+        // The names are separated by commas, and a name can hold one itself.
+        const parts = a.split(', ');
+        for (let i = 0; i < parts.length;) {
+          let to = i + 1;
+          while (to <= parts.length && !isFile(rel(parts.slice(i, to).join(', ')))) to++;
+          if (to > parts.length) to = i + 1;
+          found.add(rel(parts.slice(i, to).join(', ')));
+          i = to;
+        }
+      }
+    }
+    return [...found].filter(isFile).sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
+  }
+
+  /** This chat and every chat below it that passes the test. */
+  #below(id, entries, test) {
+    const ids = new Set([id]);
+    for (const x of ids) for (const e of entries) if (e.parent === x && test(e)) ids.add(e.id); // a Set also visits what is added on the way
+    return [...ids];
+  }
+
+  /**
+   * Take a chat out of the tree, with its branches or alone; then they move up a level.
+   * It stays in its file, marked, so it can be restored here or on another computer.
+   */
+  async discard(id, withBranches) {
+    const { entries } = await this.#entries();
+    const live = entries.filter((e) => !e.deleted);
+    const ids = withBranches ? this.#below(id, live, () => true) : [id];
+    if (ids.some((x) => this.open.has(x))) throw new Error('Stop the task before deleting this chat.');
+    if (!withBranches) {
+      const up = live.find((e) => e.id === id)?.parent;
+      for (const e of live) if (e.parent === id) await this.mark(e.id, { parent: up });
+    }
+    const deleted = new Date().toISOString();
+    for (const x of ids) await this.mark(x, { deleted });
+    return ids;
+  }
+
+  /** A deleted chat and the branches that were deleted together with it. */
+  async deletedWith(id) {
+    const { entries } = await this.#entries();
+    const when = entries.find((e) => e.id === id)?.deleted;
+    if (!when) throw new Error('That chat is not deleted.');
+    return this.#below(id, entries, (e) => e.deleted === when);
+  }
+
+  async restore(id) { for (const x of await this.deletedWith(id)) await this.mark(x, { deleted: undefined }); }
+
+  /** Deleted chats whose time to be restored is over. */
+  async expired(days = 30, now = Date.now()) {
+    return (await this.#entries()).entries.filter((e) => e.deleted && now - Date.parse(e.deleted) > days * 86_400_000).map((e) => e.id);
+  }
+
   /** Chats from before 0.3, which keep their pictures inside the chat file. */
   async heavy() { return (await this.#entries()).entries.filter((e) => e.heavy).map((e) => e.id); }
 
@@ -159,9 +312,12 @@ export class ChatStore {
   }
 
   async list() {
-    const { entries } = await this.#entries();
-    return entries
-      .map(({ id, title, updated, device }) => ({ id, title, updated, device, running: this.open.has(id), conflict: id.includes('(conflict') }))
+    const live = (await this.#entries()).entries.filter((e) => !e.deleted);
+    return live
+      .map(({ id, title, updated, device, parent, finished }) => ({
+        id, title, updated, device, running: this.open.has(id), conflict: id.includes('(conflict'),
+        branch: live.some((e) => e.id === parent), finished: Boolean(finished), branches: this.#below(id, live, () => true).length - 1,
+      }))
       .sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
   }
 
@@ -176,7 +332,7 @@ export class ChatStore {
     const hits = [];
     const { entries } = await this.#entries();
     for (const e of entries.sort((a, b) => String(b.updated).localeCompare(String(a.updated)))) {
-      if (only && e.id !== only) continue;
+      if (only ? e.id !== only : e.deleted) continue;
       const lines = tools ? linesOf((await this.load(e.id)).messages, true) : e.lines;
       let left = only ? limit : 8; // one long chat must not hide the others
       for (let k = lines.length - 1; k >= 0 && left && hits.length < limit; k--) {
@@ -217,6 +373,7 @@ export class ChatStore {
         const images = chatImages(chat);
         entry = {
           id, mtime: stat.mtimeMs, title: chat.title || 'New chat', updated: chat.updated, device: chat.device,
+          parent: chat.parent, tree: chat.tree, finished: chat.finished, deleted: chat.deleted, steps: fileSteps(chat.messages ?? []),
           lines: linesOf(chat.messages ?? []), heavy: images.some(isInline), pictures: new Set(images.map((b) => b.source?.file).filter(Boolean)),
         };
         this.index.set(id, entry);
@@ -235,9 +392,8 @@ export class ChatStore {
   }
 
   async rename(id, title) {
-    const chat = await this.load(id);
-    chat.title = title.trim().slice(0, 80) || chat.title;
-    await this.save(chat);
+    const name = title.trim().slice(0, 80);
+    if (name) await this.mark(id, { title: name });
   }
 
   async remove(id) {

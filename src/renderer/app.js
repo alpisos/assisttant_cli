@@ -3,6 +3,7 @@ import { attach, C, initChat, mountWork, newChat, onAgent, openChat, renderWork,
 import { ContextTab } from './context.js';
 import { DocTab, FilesTab } from './files.js';
 import { makeHelpTab, startTour } from './help.js';
+import { SessionsTab } from './sessions.js';
 
 let settings; let models; let efforts; let sync; let platform; let version;
 const EFFORT_NAMES = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Very high', max: 'Maximum' };
@@ -53,6 +54,7 @@ const app = {
   openFile(path, edit) { show(tabs.find((t) => t.path === path) ?? new DocTab(app, path, edit)); },
   openContext(id, title) { show(tabs.find((t) => t.chatId === id) ?? new ContextTab(id, title || 'New chat')); },
   openFileName: () => active?.path ?? '',
+  onChats: () => active?.onChats?.(),
   async newNote(folder = 'Notes') {
     const rel = await attempt(() => call('newFile', folder, `Note ${new Date().toLocaleDateString('sv')}.md`));
     if (rel) app.openFile(rel, true);
@@ -72,6 +74,7 @@ const app = {
 
 const filesTab = new FilesTab(app);
 filesTab.fixed = true;
+const sessionsTab = new SessionsTab(app);
 
 // ---------------------------------------------------------------- web tab
 
@@ -281,7 +284,7 @@ const COMMANDS = [
   ['New chat', newChat, 'Ctrl+T'], ['Search all chats', () => setTimeout(showHistory), 'Ctrl+H'],
   ['Open context of this chat', () => (C.id ? app.openContext(C.id, C.title) : toast('Send a message first. The context belongs to a chat.'))], ['New note', () => app.newNote(), 'Ctrl+N'],
   ['Save clipboard to library', () => filesTab.capture(), 'Ctrl+Shift+V'], ['Open Work', () => show(workTab), 'Ctrl+1'], ['Open Files', () => show(filesTab), 'Ctrl+2'],
-  ['Open Web', () => show(webTab), 'Ctrl+3'], ['Open memory', () => openMemory()], ['Sync now', () => call('syncNow')], ['Settings', () => show(settingsTab), 'Ctrl+,'],
+  ['Open Web', () => show(webTab), 'Ctrl+3'], ['Open Sessions', () => show(sessionsTab), 'Ctrl+4'], ['Open memory', () => openMemory()], ['Sync now', () => call('syncNow')], ['Settings', () => show(settingsTab), 'Ctrl+,'],
   ['Help and questions', () => show(helpTab), 'F1'], ['Take the tour', () => setTimeout(tour)],
 ];
 
@@ -355,9 +358,9 @@ split.addEventListener('keydown', (e) => {
 // ---------------------------------------------------------------- events from the main process
 
 window.assistttant.onEvent((e) => {
-  if (e.type === 'agent') onAgent(e.event);
+  if (e.type === 'agent') { onAgent(e.event); if (['title', 'prompt', 'done'].includes(e.event.type)) app.onChats(); }
   else if (e.type === 'library') active?.onLibrary?.();
-  else if (e.type === 'chats') { if (C.id && !C.running && e.changed.includes(`.assistttant/chats/${C.id}.json`)) openChat(C.id); }
+  else if (e.type === 'chats') { app.onChats(); if (C.id && !C.running && e.changed.includes(`.assistttant/chats/${C.id}.json`)) openChat(C.id); }
   else if (e.type === 'sync') { sync = e; renderStatus(); }
   else if (e.type === 'web') {
     const hadPage = Boolean(web.url);
@@ -382,7 +385,7 @@ const savedWidth = Number(localStorage.getItem('chatWidth'));
 if (savedWidth) setWidth(savedWidth);
 applyTheme();
 initChat(app);
-tabs.push(workTab, filesTab, webTab);
+tabs.push(workTab, filesTab, webTab, sessionsTab);
 show(workTab);
 renderStatus();
 $('#input').focus();

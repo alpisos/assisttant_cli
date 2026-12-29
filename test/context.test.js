@@ -45,6 +45,23 @@ test('an item shared by two chats stays until neither uses it', async (t) => {
   assert.deepEqual(names(), [`${item.id}.json`]);
 });
 
+test('chats of one session share a numbered list, and only that one', async (t) => {
+  const { library } = setup(t);
+  const items = new ContextItems(library, async (id) => (id === 'far' ? 'far' : 'root'));
+  await items.save('root', { title: 'One', text: '1' });
+  const { item } = await items.save('branch', { title: 'Two', text: '2' });
+  assert.equal(item.n, 2);
+  assert.deepEqual((await items.others('root')).map((i) => i.n), [2]);
+  await items.use('root', [2]);
+  await items.save('root', { id: item.id, title: 'Two', text: 'changed' });
+  assert.deepEqual(shown(await items.list('branch')), ['#2 Two: changed']);
+  await assert.rejects(items.share('root', item.id, ['far']), /another session/);
+  await assert.rejects(items.use('far', [1]), /no item #1/);
+  await items.forget('root');
+  assert.deepEqual(shown(await items.list('branch')), ['#2 Two: changed']);
+  assert.equal((await items.others('branch')).length, 0);
+});
+
 test('two computers that used the same number agree on new ones', async (t) => {
   const one = setup(t); const two = setup(t);
   await one.items.save('a', { title: 'From one', text: '1' });

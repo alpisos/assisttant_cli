@@ -2,13 +2,11 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { baseId } from './chats.js';
 import { INTERNAL } from './library.js';
 
 const DIR = `${INTERNAL}/context`;
 const FILE = /^[0-9a-f]{8}( \([\w -]+\))?\.json$/; // the second form is a copy kept by a sync conflict
-
-/** A conflict copy of a chat uses the items of the chat it came from. */
-const baseId = (chatId) => chatId.split(' (conflict')[0];
 
 /**
  * Context items: short notes with the lasting facts and decisions of a session
@@ -17,8 +15,10 @@ const baseId = (chatId) => chatId.split(' (conflict')[0];
  * items without a conflict.
  */
 export class ContextItems {
-  constructor(library) {
+  /** `sessionOf` tells which session a chat belongs to. */
+  constructor(library, sessionOf = async (chatId) => baseId(chatId)) {
     this.library = library;
+    this.sessionOf = sessionOf;
     this.dir = path.join(library.root, ...DIR.split('/'));
     fs.mkdirSync(this.dir, { recursive: true });
     this.cache = new Map();
@@ -67,7 +67,46 @@ export class ContextItems {
   /** The items one chat uses. */
   async list(chatId) {
     const id = baseId(chatId);
-    return (await this.session(id)).filter((i) => i.chats.includes(id));
+    return (await this.session(await this.sessionOf(chatId))).filter((i) => i.chats.includes(id));
+  }
+
+  /** The items of its session that a chat does not use. */
+  async others(chatId) {
+    const id = baseId(chatId);
+    return (await this.session(await this.sessionOf(chatId))).filter((i) => !i.chats.includes(id));
+  }
+
+  async #give(item, chatIds) {
+    const undo = { path: `${DIR}/${item.id}.json`, backup: await this.library.backup(this.#file(item.id)) };
+    item.chats = [...new Set([...item.chats, ...chatIds.map(baseId)])];
+    await this.#write(item);
+    return undo;
+  }
+
+  /** Let a chat use more items of its session, by number. */
+  async use(chatId, numbers) {
+    const items = await this.session(await this.sessionOf(chatId));
+    const missing = numbers.filter((n) => !items.some((i) => i.n === n));
+    if (missing.length) throw new Error(`This session has no item ${missing.map((n) => `#${n}`).join(', ')}.`);
+    const chosen = items.filter((i) => numbers.includes(i.n));
+    for (const item of chosen) await this.#give(item, [chatId]);
+    return chosen;
+  }
+
+  /** Give an item of one chat to other chats of the same session. */
+  async share(chatId, id, chatIds) {
+    const session = await this.sessionOf(chatId);
+    for (const other of chatIds) if (await this.sessionOf(other) !== session) throw new Error('That chat belongs to another session.');
+    const item = (await this.list(chatId)).find((i) => i.id === id);
+    if (!item) throw new Error('That context item no longer exists.');
+    return { item, undo: await this.#give(item, chatIds) };
+  }
+
+  /** Keep the result of a finished branch, for it and its parent. Finishing again updates the same item. */
+  async result(chatId, parentId, { id = '', title, text }) {
+    const known = (await this.list(chatId)).some((i) => i.id === id);
+    const { item } = await this.save(chatId, { id: known ? id : '', title, text });
+    return (await this.share(chatId, item.id, [parentId])).item;
   }
 
   /** Create an item, or change the one with this id. Returns it with what is needed to undo. */
@@ -75,13 +114,14 @@ export class ContextItems {
     const chat = baseId(chatId);
     const clean = { title: title.replace(/\s+/g, ' ').trim().slice(0, 80), text: text.trim().slice(0, 4000) };
     if (!clean.title) throw new Error('A context item needs a title.');
-    const items = await this.session(chat);
+    const session = await this.sessionOf(chatId);
+    const items = await this.session(session);
     const old = id ? items.find((i) => i.id === id) : null;
     if (id && !old) throw new Error('That context item no longer exists.');
     const now = new Date().toISOString();
     const item = old
       ? { ...old, ...clean, updated: now }
-      : { id: randomUUID().slice(0, 8), n: Math.max(0, ...items.map((i) => i.n)) + 1, session: chat, chats: [chat], ...clean, created: now, updated: now };
+      : { id: randomUUID().slice(0, 8), n: Math.max(0, ...items.map((i) => i.n)) + 1, session, chats: [chat], ...clean, created: now, updated: now };
     const backup = await this.library.backup(this.#file(item.id));
     await this.#write(item);
     return { item, undo: { path: `${DIR}/${item.id}.json`, backup } };
@@ -90,7 +130,7 @@ export class ContextItems {
   /** Take an item off a chat. It is deleted once no chat uses it. */
   async remove(chatId, id) {
     const chat = baseId(chatId);
-    const item = (await this.session(chat)).find((i) => i.id === id);
+    const item = (await this.session(await this.sessionOf(chatId))).find((i) => i.id === id);
     if (!item) throw new Error('That context item no longer exists.');
     const backup = await this.library.backup(this.#file(id));
     item.chats = item.chats.filter((c) => c !== chat);
