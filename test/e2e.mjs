@@ -217,6 +217,47 @@ try {
   await right(node('Plan a weekend in Izmir'));
   await pickMenu('Restore');
   await until(`${node('Hotels')} && !${node('Deleted (2)')}`, 'restored together');
+  // Dragging: to the empty space, back with Undo, onto another chat, and the same from the menu
+  const drag = (from, to) => js(`(() => { const data = new DataTransfer(); const a = ${node(from)}; const b = ${to};
+    const fire = (el, type) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data }));
+    fire(a, 'dragstart'); const taken = !fire(b, 'dragover'); if (taken) fire(b, 'drop'); fire(a, 'dragend'); return taken; })()`);
+  const tree = async () => (await nodes()).filter((n) => !n.includes('Files') && !n.includes('.md'));
+  const untilTree = async (...expected) => { for (let i = 0; i < 60; i++) { if (JSON.stringify(await tree()) === JSON.stringify(expected)) return; await sleep(100); } assert.deepEqual(await tree(), expected); };
+  const [trip] = (await api('chats')).filter((c) => c.title.startsWith('Plan'));
+  assert.equal(await drag('Plan a weekend in Izmir', node('Hotels')), false, 'not under its own branch');
+  assert.equal(await drag('Hotels', node('Plan a weekend in Izmir')), false, 'already there');
+  assert.equal(await drag('Hotels', "document.querySelector('.tree')"), true);
+  await untilTree('Hotels', '▾ Plan a weekend in Izmir');
+  assert.deepEqual((await api('context', hotels.id)).map((i) => [i.title, i.alsoIn]), [['Hotel', []], ['Result of "Hotels"', []]], 'it has its own copies');
+  await shot('5-sessions-moved');
+  await click('.toast button', 'Undo');
+  await untilTree('▾ Plan a weekend in Izmir', '  Hotels');
+  assert.equal((await api('context', trip.id)).length, 2);
+  assert.deepEqual((await api('context', hotels.id))[0].alsoIn, ['Plan a weekend in Izmir']);
+  await right(node('Hotels'));
+  await pickMenu('Move to...');
+  await until("document.querySelector('.popup .item')?.textContent === 'Its own session'", 'where to move it');
+  assert.equal(await js("document.querySelectorAll('.popup .item').length"), 1, 'neither itself nor its parent');
+  await js("document.querySelector('.popup .item').click()");
+  await untilTree('Hotels', '▾ Plan a weekend in Izmir');
+  assert.equal(await drag('Plan a weekend in Izmir', node('Hotels')), true);
+  await untilTree('▾ Hotels', '  ▾ Plan a weekend in Izmir');
+  assert.equal(await drag('Plan a weekend in Izmir', "document.querySelector('.tree')"), true);
+  await untilTree('Hotels', '▾ Plan a weekend in Izmir');
+  assert.equal(await drag('Hotels', node('Plan a weekend in Izmir')), true);
+  await untilTree('▾ Plan a weekend in Izmir', '  Hotels');
+  assert.equal((await api('context', trip.id)).length, 2, 'no copies are left after all that');
+  assert.equal(await js("[...document.querySelectorAll('.toast button')].length"), 1, 'only the last move offers Undo');
+
+  // The list at the top shows the same tree
+  await js("document.querySelector('#chat-title').click()");
+  await until("document.querySelectorAll('.popup .item').length === 2", 'the chat list');
+  assert.deepEqual(await js("[...document.querySelectorAll('.popup .item')].map((i) => [i.firstChild.textContent, i.style.paddingLeft !== ''])"), [['Plan a weekend in Izmir', false], ['Hotels', true]]);
+  await shot('5-chat-list');
+  await js("(() => { const i = document.querySelector('.popup input'); i.value = 'hotels'; i.dispatchEvent(new Event('input')); })()");
+  await until("/^Plan a weekend in Izmir, /.test(document.querySelector('.popup .item')?.lastChild.textContent)", 'a match names the chats above it');
+  await js("document.querySelector('#overlay').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))");
+
   await api('deleteChat', hotels.id);
   await api('purgeChat', hotels.id);
   assert.deepEqual((await api('sessions')).map((c) => c.title), ['Plan a weekend in Izmir']);

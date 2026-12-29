@@ -427,6 +427,25 @@ test('a branch that never chose its items still sees them all; titles of new one
   assert.match(text(s.inputs().at(-1)), /Before anything else[^]*#1 Taste: Velvet[^]*Assistant: two/);
 });
 
+test('a moved chat hears of its new parent, new numbers, and the items to choose from, once', async (t) => {
+  const s = await setup(t, [[{ text: 'one' }], [{ text: 'two' }], [{ text: 'three' }]]);
+  await s.context.save(s.id, { title: 'Boots', text: 'black' });
+  await s.agent.send(s.id, { text: 'a' });
+  const fashion = s.chats.create('pc');
+  fashion.title = 'Fashion';
+  await s.chats.save(fashion);
+  await s.context.save(fashion.id, { title: 'Size', text: '42' });
+  const { ids, from, to } = await s.chats.move(s.id, fashion.id);
+  await s.context.transfer(ids, from, to);
+  await s.agent.send(s.id, { text: 'b' });
+  const news = text(s.inputs()[1]);
+  assert.ok(s.runs()[1].includes('--resume'));
+  assert.match(news, /The items are now: #2 Boots[^]*is a branch of "Fashion"[^]*Before anything else[^]*disagrees[^]*#1 Size: 42/);
+  assert.doesNotMatch(news, /titles only/);
+  await s.agent.send(s.id, { text: 'c' });
+  assert.doesNotMatch(text(s.inputs()[2]), /chat_context/, 'not repeated, even if Claude did not choose');
+});
+
 test('finishing a branch gives its result to the parent; writing in it opens it again', async (t) => {
   const s = await setup(t, [
     [{ text: 'Bought them.' }], [{ error: "You've hit your limit" }],

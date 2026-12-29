@@ -40,10 +40,12 @@ export function markdown(text, folder = '') {
   return el;
 }
 
-export function toast(message, sticky = false) {
-  const el = h('div', { class: 'toast', onclick: () => el.remove() }, message);
+/** `action` adds a button: [label, what it does]. */
+export function toast(message, sticky = false, action = null) {
+  const el = h('div', { class: 'toast', onclick: () => el.remove() }, message, action ? [' ', h('button', { onclick: action[1] }, action[0])] : null);
   $('#toasts').append(el);
-  if (!sticky) setTimeout(() => el.remove(), 6000);
+  if (!sticky) setTimeout(() => el.remove(), action ? 12_000 : 6000);
+  return el;
 }
 
 /** Run an async action and show any failure. */
@@ -108,7 +110,7 @@ export function menu(items, x, y) {
   el.querySelector('button')?.focus();
 }
 
-/** Searchable list. `find(query)` returns [label, action, hint, extra?] rows. */
+/** Searchable list. `find(query)` returns [label, action, hint, right-click menu?, depth?] rows. */
 export function palette(placeholder, find) {
   let rows = [];
   let at = 0;
@@ -126,7 +128,7 @@ export function palette(placeholder, find) {
     rows = next.slice(0, 60);
     at = 0;
     list.replaceChildren(...rows.map((row) => {
-      const el = h('button', { class: 'item', role: 'option', tabindex: '-1', onclick: () => run(row) }, h('span', {}, row[0]), row[2] ? h('span', {}, row[2]) : null);
+      const el = h('button', { class: 'item', role: 'option', tabindex: '-1', style: row[4] ? `padding-left: calc(10px + ${row[4] * 2}ch)` : null, onclick: () => run(row) }, h('span', {}, row[0]), row[2] ? h('span', {}, row[2]) : null);
       if (row[3]) el.addEventListener('contextmenu', (e) => { e.preventDefault(); menu(row[3], e.clientX, e.clientY); });
       return el;
     }));

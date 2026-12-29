@@ -135,7 +135,7 @@ test('search finds words in any chat, whatever the accents, and skips what is no
 test('the chat list sends the interface only what it shows', async (t) => {
   const s = setup(t);
   s.old('a', [user(image(1))]);
-  assert.deepEqual(await s.chats.list(), [{ id: 'a', title: 'a', updated: '2026-01-01T00:00:00.000Z', device: 'pc', running: false, conflict: false, branch: false, finished: false, branches: 0 }]);
+  assert.deepEqual(await s.chats.list(), [{ id: 'a', title: 'a', created: 'c', updated: '2026-01-01T00:00:00.000Z', device: 'pc', running: false, conflict: false, parent: null, finished: false, branches: 0 }]);
 });
 
 const names = (tree) => Object.fromEntries(tree.map((c) => [c.title, [tree.find((p) => p.id === c.parent)?.title ?? '', c.deleted ? 'deleted' : '']]));
@@ -168,6 +168,45 @@ test('branches: deleting one chat moves its branches up, deleting all of them ca
 
   chats.open.set(leaf, await chats.load(leaf));
   await assert.rejects(chats.discard(leaf, true), /Stop the task/);
+});
+
+test('moving a chat takes its branches along, changes session only when needed, and can be undone', async (t) => {
+  const { chats, old } = setup(t);
+  old('fashion', []); old('boots', []);
+  const make = async (parent, title) => (await chats.branch(parent, { title, device: 'pc' })).id;
+  const red = await make('boots', 'red');
+  const gone = await make('boots', 'gone');
+  await chats.discard(gone, false);
+  const session = (...ids) => Promise.all(ids.map((id) => chats.sessionOf(id)));
+
+  const joined = await chats.move('boots', 'fashion');
+  assert.deepEqual([joined.from, joined.to, joined.ids.length], ['boots', 'fashion', 3]);
+  assert.deepEqual(await session('boots', red, gone), ['fashion', 'fashion', 'fashion'], 'deleted branches too');
+  assert.equal((await chats.load('boots')).pick, true, 'Claude looks at the items of the new parent');
+  assert.equal((await chats.load(red)).pick, true, 'its own branch still has to choose as before');
+  await assert.rejects(chats.move('fashion', red), /own branches/);
+  await assert.rejects(chats.move('boots', 'boots'), /own branches/);
+  await assert.rejects(chats.move('boots', gone), /no longer exists/);
+  assert.equal(await chats.move('boots', 'fashion'), null, 'already there');
+
+  const inside = await chats.move(red, 'fashion');
+  assert.equal(inside.from, inside.to);
+  const alone = await chats.move('boots', null);
+  assert.ok(!['fashion', 'boots'].includes(alone.to), 'a session id is never used twice');
+  assert.deepEqual(await session('boots', red), [alone.to, 'fashion']);
+  assert.equal(await chats.move('boots', null), null);
+
+  const late = await make('boots', 'made later');
+  assert.deepEqual((await chats.moveBack(alone)).sort(), ['boots', gone, late].sort());
+  assert.deepEqual(await session('boots', late), ['fashion', 'fashion']);
+  await chats.moveBack(inside);
+  await chats.moveBack(joined);
+  const back = await chats.load('boots');
+  assert.deepEqual([back.parent, back.pick, back.tree], [undefined, undefined, 'boots']);
+  assert.deepEqual(names(await chats.tree()).red, ['boots', '']);
+
+  chats.open.set(red, await chats.load(red));
+  await assert.rejects(chats.move('boots', 'fashion'), /Wait until the task/);
 });
 
 test('a detail changed while a task starts or runs is kept, and so are its messages', async (t) => {

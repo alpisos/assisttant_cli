@@ -253,6 +253,38 @@ export class ChatStore {
   }
 
   /**
+   * Put a chat, with everything below it, under another chat, or on its own (parentId null).
+   * Returns what is needed to undo it and to move the context items along, or null if it is already there.
+   */
+  async move(id, parentId) {
+    const { entries } = await this.#entries();
+    const live = (x) => entries.find((e) => e.id === x && !e.deleted);
+    const me = live(id);
+    if (!me || (parentId && !live(parentId))) throw new Error('That chat no longer exists.');
+    const ids = this.#below(id, entries, () => true); // deleted branches too, in case they are restored
+    if (parentId && ids.includes(parentId)) throw new Error('A chat cannot go under itself or one of its own branches.');
+    if (ids.some((x) => this.open.has(x))) throw new Error('Wait until the task in this chat or its branches is finished.');
+    if ((live(me.parent)?.id ?? null) === (parentId ?? null)) return null;
+    const session = (e) => e.tree ?? baseId(e.id);
+    const from = session(me);
+    // On its own, it needs a new session unless nobody else is left in this one.
+    const to = parentId ? session(live(parentId)) : entries.some((e) => !ids.includes(e.id) && session(e) === from) ? randomUUID() : from;
+    const { parent, pick } = await this.load(id);
+    for (const x of ids) await this.mark(x, x === id ? { tree: to, parent: parentId ?? undefined, pick: parentId ? true : undefined } : { tree: to });
+    return { id, ids, from, to, parent, pick };
+  }
+
+  /** Undo a move. Branches made since then come along. Returns the chats that changed session. */
+  async moveBack({ id, from, parent, pick }) {
+    const { entries } = await this.#entries();
+    if (!entries.some((e) => e.id === id)) throw new Error('That chat no longer exists.');
+    const ids = this.#below(id, entries, () => true);
+    if (ids.some((x) => this.open.has(x))) throw new Error('Wait until the task in this chat or its branches is finished.');
+    for (const x of ids) await this.mark(x, x === id ? { tree: from, parent, pick } : { tree: from });
+    return ids;
+  }
+
+  /**
    * Take a chat out of the tree, with its branches or alone; then they move up a level.
    * It stays in its file, marked, so it can be restored here or on another computer.
    */
@@ -314,9 +346,9 @@ export class ChatStore {
   async list() {
     const live = (await this.#entries()).entries.filter((e) => !e.deleted);
     return live
-      .map(({ id, title, updated, device, parent, finished }) => ({
-        id, title, updated, device, running: this.open.has(id), conflict: id.includes('(conflict'),
-        branch: live.some((e) => e.id === parent), finished: Boolean(finished), branches: this.#below(id, live, () => true).length - 1,
+      .map(({ id, title, created, updated, device, parent, finished }) => ({
+        id, title, created, updated, device, running: this.open.has(id), conflict: id.includes('(conflict'),
+        parent: live.some((e) => e.id === parent) ? parent : null, finished: Boolean(finished), branches: this.#below(id, live, () => true).length - 1,
       }))
       .sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
   }
@@ -372,7 +404,7 @@ export class ChatStore {
         if (!chat) { unreadable = true; continue; }
         const images = chatImages(chat);
         entry = {
-          id, mtime: stat.mtimeMs, title: chat.title || 'New chat', updated: chat.updated, device: chat.device,
+          id, mtime: stat.mtimeMs, title: chat.title || 'New chat', created: chat.created, updated: chat.updated, device: chat.device,
           parent: chat.parent, tree: chat.tree, finished: chat.finished, deleted: chat.deleted, steps: fileSteps(chat.messages ?? []),
           lines: linesOf(chat.messages ?? []), heavy: images.some(isInline), pictures: new Set(images.map((b) => b.source?.file).filter(Boolean)),
         };

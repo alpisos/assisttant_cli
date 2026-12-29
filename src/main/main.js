@@ -91,6 +91,31 @@ async function lightenChats() {
   }
 }
 
+const moves = []; // for undo, until the app closes
+
+/** Put a chat and its branches under another chat, or on its own as a new session. */
+async function moveChat(id, parentId) {
+  const chat = await chats.load(id);
+  // It has seen all items of its parent but never chose, so on its own it keeps them all.
+  const unpicked = !parentId && chat.pick && chat.parent ? await context.list(chat.parent) : [];
+  const record = await chats.move(id, parentId);
+  if (!record) return false;
+  if (unpicked.length && record.from !== record.to) await context.adopt(id, unpicked);
+  await context.transfer(record.ids, record.from, record.to);
+  moves.push(record);
+  treeChanged();
+  return true;
+}
+
+async function undoMove() {
+  const record = moves.at(-1);
+  if (!record) throw new Error('There is no move to undo.');
+  const ids = await chats.moveBack(record);
+  moves.pop();
+  await context.transfer(ids, record.to, record.from);
+  treeChanged();
+}
+
 /** Remove chats that were deleted 30 days ago for good. */
 async function purge(ids) {
   for (const id of ids) {
@@ -278,6 +303,8 @@ const api = {
     treeChanged();
     return chat.id;
   },
+  moveChat,
+  undoMove,
   finishChat: (id) => agent.finish(id),
   reopenChat: async (id) => { await chats.mark(id, { finished: undefined }); treeChanged(); },
   deleteChat: async (id, withBranches = false) => { const ids = await chats.discard(id, withBranches); treeChanged(); return ids; },

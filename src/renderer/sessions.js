@@ -1,5 +1,5 @@
 import { ask, attempt, call, h, menu } from './util.js';
-import { C, chatMenu, openChat } from './chat.js';
+import { C, chatMenu, moveChat, openChat, undoMove } from './chat.js';
 
 const FOLDS = 'sessionFolds';
 const byName = (a, b) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' });
@@ -16,6 +16,8 @@ export class SessionsTab {
 
   mount(pane) {
     this.tree = h('div', { class: 'scroll tree', role: 'tree', 'aria-label': 'Sessions', onkeydown: (e) => this.key(e) });
+    // The empty space makes a branch its own session.
+    this.dropOn(this.tree, () => (this.chats.some((c) => c.id === this.dragged?.parent && !c.deleted) ? null : undefined));
     pane.replaceChildren(this.tree);
     this.refresh();
   }
@@ -24,7 +26,7 @@ export class SessionsTab {
   onLibrary() { this.onChats(); }
 
   async refresh() {
-    if (!this.tree?.isConnected) return;
+    if (!this.tree?.isConnected || this.dragged) return; // redrawing would end the drag
     const turn = (this.turn = (this.turn ?? 0) + 1);
     const chats = await attempt(() => call('sessions'));
     if (!chats || turn !== this.turn) return;
@@ -65,6 +67,7 @@ export class SessionsTab {
         key: c.id, depth: d, label: c.title, open: inside ? open : undefined,
         note: c.status || (c.conflict ? 'conflict copy' : c.finished ? 'finished' : ''),
         dim: c.finished || c.deleted, selected: c.id === C.id,
+        chat: c.deleted ? null : c,
         action: c.deleted ? null : () => openChat(c.id),
         onmenu: (x, y) => (c.deleted ? this.deletedMenu(c, x, y) : chatMenu(c.id, x, y)),
       }));
@@ -83,13 +86,49 @@ export class SessionsTab {
     return rows;
   }
 
-  row({ key, depth, label, title = label, note = '', open, dim, selected, action, onmenu }) {
+  /** Is this chat the one being dragged, or somewhere below it? */
+  isDragged(chat) {
+    for (let c = chat, i = 0; c && i < this.chats.length; c = this.chats.find((x) => x.id === c.parent), i++) if (c.id === this.dragged.id) return true;
+    return false;
+  }
+
+  /** `parent()` gives the new parent of the dragged chat: a chat, null for none, or undefined if it cannot go here. */
+  dropOn(el, parent) {
+    el.addEventListener('dragover', (e) => {
+      if (!this.dragged) return;
+      e.stopPropagation();
+      if (el === this.tree && e.target !== el) { el.classList.remove('dropping'); return; } // over a row that takes nothing
+      if (parent() === undefined) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      this.tree.parentElement.querySelectorAll('.dropping').forEach((x) => { if (x !== el) x.classList.remove('dropping'); });
+      el.classList.add('dropping');
+    });
+    el.addEventListener('dragleave', (e) => { if (e.target === el) el.classList.remove('dropping'); });
+    el.addEventListener('drop', (e) => {
+      el.classList.remove('dropping');
+      if (!this.dragged || (el === this.tree && e.target !== el)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const to = parent();
+      if (to) this.folds.set(to.id, true);
+      if (to !== undefined) moveChat(this.dragged, to);
+    });
+  }
+
+  row({ key, depth, label, title = label, note = '', open, dim, selected, chat = null, action, onmenu }) {
     const el = h('button', {
       class: `node${dim ? ' dim' : ''}${selected ? ' selected' : ''}`, role: 'treeitem', tabindex: '-1', title, 'data-key': key,
       'aria-level': String(depth + 1), 'aria-expanded': open === undefined ? null : String(open), style: `padding-left: calc(8px + ${depth * 2}ch)`,
       onclick: (e) => { if (open !== undefined && (!action || e.target.closest('.fold'))) this.fold(key, !open); else action?.(); },
       oncontextmenu: (e) => { e.preventDefault(); onmenu?.(e.clientX, e.clientY); },
     }, h('span', { class: 'fold', 'aria-hidden': 'true' }, open === undefined ? '' : open ? '▾' : '▸'), h('span', { class: 'name' }, label), note ? h('span', { class: 'dim' }, note) : null);
+    if (chat) {
+      el.draggable = true;
+      el.addEventListener('dragstart', (e) => { this.dragged = chat; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('application/x-assistttant-chat', chat.id); });
+      el.addEventListener('dragend', () => { this.dragged = null; this.onChats(); });
+      this.dropOn(el, () => (this.isDragged(chat) || this.dragged.parent === chat.id ? undefined : chat));
+    }
     return el;
   }
 
@@ -102,6 +141,7 @@ export class SessionsTab {
   }
 
   key(e) {
+    if (e.key === 'z' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); undoMove(); return; }
     const rows = [...this.tree.querySelectorAll('.node')];
     const at = rows.indexOf(document.activeElement);
     if (at < 0) return;

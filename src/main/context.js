@@ -93,6 +93,9 @@ export class ContextItems {
     return chosen;
   }
 
+  /** Let a chat use these items, wherever it is in the tree right now. */
+  async adopt(chatId, items) { for (const item of items) await this.#give(item, [chatId]); }
+
   /** Give an item of one chat to other chats of the same session. */
   async share(chatId, id, chatIds) {
     const session = await this.sessionOf(chatId);
@@ -100,6 +103,41 @@ export class ContextItems {
     const item = (await this.list(chatId)).find((i) => i.id === id);
     if (!item) throw new Error('That context item no longer exists.');
     return { item, undo: await this.#give(item, chatIds) };
+  }
+
+  /**
+   * Chats moved from one session to another: the items they use come along. An item that
+   * chats staying behind also use is copied, and the two then change independently.
+   * Numbers that are taken there change. Moving back restores them, and joins a copy
+   * with its original if they still say the same.
+   */
+  async transfer(chatIds, from, to) {
+    if (from === to) return;
+    const moving = new Set(chatIds.map(baseId));
+    const there = await this.session(to);
+    const taken = new Set(there.map((i) => i.n));
+    const origin = (i) => i.copyOf ?? i.id;
+    const wish = (i) => i.nums?.[to] ?? i.n;
+    // Items whose number is free go first, so no other item takes it.
+    const order = (await this.session(from)).sort((a, b) => Number(taken.has(wish(a))) - Number(taken.has(wish(b))) || a.n - b.n);
+    for (const item of order) {
+      const users = item.chats.filter((c) => moving.has(c));
+      if (!users.length) continue;
+      const rest = item.chats.filter((c) => !moving.has(c));
+      const twin = there.find((i) => origin(i) === origin(item) && i.title === item.title && i.text === item.text);
+      if (twin) {
+        await this.#give(twin, users);
+      } else {
+        const n = taken.has(wish(item)) ? Math.max(...taken) + 1 : wish(item);
+        taken.add(n);
+        await this.#write({
+          ...item, session: to, n, chats: users, nums: { ...item.nums, [from]: item.n },
+          ...(rest.length && { id: randomUUID().slice(0, 8), copyOf: origin(item) }),
+        });
+      }
+      if (rest.length) await this.#write({ ...item, chats: rest });
+      else if (twin) await fsp.rm(this.#file(item.id), { force: true });
+    }
   }
 
   /** Keep the result of a finished branch, for it and its parent. Finishing again updates the same item. */

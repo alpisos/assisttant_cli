@@ -20,6 +20,7 @@ export class ContextTab {
     this.load();
   }
 
+  onChats() { this.onLibrary(); }
   onLibrary() { if (!this.list.contains(document.activeElement)) this.load(); }
 
   async load() {

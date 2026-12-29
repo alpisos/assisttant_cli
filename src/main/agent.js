@@ -382,20 +382,33 @@ export class Agent {
     return { parent, family, others: await this.deps.others(chat.id) };
   }
 
+  /** Until Claude has chosen, a new or moved branch sees every item its parent has. */
+  async #choices(chat, parent, items) {
+    return chat.pick && parent ? (await this.deps.items(parent.id)).filter((i) => !items.some((own) => own.id === i.id)) : [];
+  }
+
+  /** Remember what Claude has been told, so only changes are repeated. */
+  #told(chat, items, { parent, family, others }) {
+    Object.assign(chat.session, {
+      seen: Object.fromEntries(items.map((i) => [i.id, i.updated])), numbers: Object.fromEntries(items.map((i) => [i.id, i.n])),
+      family, others: others.map((i) => i.id), offered: chat.pick && parent ? parent.id : undefined,
+    });
+  }
+
   /** What Claude needs to know when it does not have this conversation yet: a new chat, a refreshed one, or another computer. */
   async #opening(chat, said) {
     const items = await this.deps.items(chat.id);
-    const { parent, family, others } = await this.#around(chat);
-    // Until Claude has chosen, a new branch sees everything its parent has.
-    const choices = chat.pick && parent ? (await this.deps.items(parent.id)).filter((i) => !items.some((own) => own.id === i.id)) : [];
+    const around = await this.#around(chat);
+    const { parent, family, others } = around;
+    const choices = await this.#choices(chat, parent, items);
     const elsewhere = others.filter((i) => !choices.some((c) => c.id === i.id));
-    Object.assign(chat.session, { seen: Object.fromEntries(items.map((i) => [i.id, i.updated])), family, others: others.map((i) => i.id) });
+    this.#told(chat, items, around);
     const memory = (await this.deps.memory()).trim();
     const about = [
       memory && `Memory.md, what the user asked you to remember:\n${memory.slice(0, 12_000)}`,
       family,
       items.length && `Context items of this chat:\n${items.map(describeItem).join('\n').slice(0, 24_000)}`,
-      choices.length && `Context items of the parent. Before anything else, call use_context with the numbers this branch needs, judging by its title and the first message. Only those stay with this chat:\n${choices.map(describeItem).join('\n').slice(0, 24_000)}`,
+      choices.length && offer(choices),
       elsewhere.length && `Other items in this session, titles only. use_context adds one to this chat:\n${titles(elsewhere)}`,
       chat.handoff && `Your handoff note from ${chat.handoff.at.slice(0, 16)}. Later messages may have moved on from it:\n${chat.handoff.text}`,
     ].filter(Boolean).join('\n\n');
@@ -414,17 +427,21 @@ export class Agent {
     const items = await this.deps.items(chat.id);
     const seen = chat.session.seen ?? {};
     const changed = items.filter((i) => seen[i.id] !== i.updated).map(describeItem);
-    const gone = Object.keys(seen).filter((id) => seen[id] && !items.some((i) => i.id === id)).length;
-    chat.session.seen = Object.fromEntries(items.map((i) => [i.id, i.updated]));
-    const { family, others } = await this.#around(chat);
-    const known = new Set([...(chat.session.others ?? []), ...Object.keys(seen)]);
+    // Joining another session can give an item a new number.
+    const { numbers = {}, offered } = chat.session;
+    const gone = Object.keys(seen).some((id) => seen[id] && !items.some((i) => i.id === id)) || items.some((i) => (numbers[i.id] ?? i.n) !== i.n);
+    const around = await this.#around(chat);
+    const { parent, family, others } = around;
+    const choices = offered === parent?.id ? [] : await this.#choices(chat, parent, items);
+    const known = new Set([...(chat.session.others ?? []), ...Object.keys(seen), ...choices.map((i) => i.id)]);
     const elsewhere = others.filter((i) => !known.has(i.id));
     const news = [
       (changed.length || gone) && `Context items changed outside this conversation.${changed.length ? ` New or updated:\n${changed.join('\n')}` : ''}${gone ? `\nThe items are now: ${items.map((i) => `#${i.n} ${i.title}`).join(', ') || 'none'}` : ''}`,
       family !== (chat.session.family ?? '') && (family || 'This chat has no parent and no branches any more.'),
+      choices.length && offer(choices),
       elsewhere.length && `New items in other chats of this session, titles only. use_context adds one to this chat:\n${titles(elsewhere)}`,
     ].filter(Boolean);
-    Object.assign(chat.session, { family, others: others.map((i) => i.id) });
+    this.#told(chat, items, around);
     return news.length ? [{ type: 'text', text: `<chat_context>\n${news.join('\n\n')}\n</chat_context>` }] : [];
   }
 
@@ -657,7 +674,7 @@ export class Agent {
     (run.ran ??= new Set()).add(id);
     const result = { type: 'tool_result', tool_use_id: id };
     const problem = validate(name, input);
-    const seen = (item) => { (chat.session.seen ??= {})[item.id] = item.updated; };
+    const seen = (item) => { (chat.session.seen ??= {})[item.id] = item.updated; (chat.session.numbers ??= {})[item.id] = item.n; };
     let content;
     if (run.quiet) {
       const out = problem || !QUIET_TOOLS.has(name)
@@ -743,6 +760,7 @@ export class Agent {
   }
 }
 
+const offer = (items) => `Context items of the parent. Before anything else, call use_context with the numbers this chat needs, judging by its title and the user's message. Only those stay with this chat. If one of them disagrees with an item this chat already has, ask the user which is right and correct or remove the wrong one:\n${items.map(describeItem).join('\n').slice(0, 24_000)}`;
 const titles = (items) => items.map((i) => `#${i.n} ${i.title}`).join(', ').slice(0, 4000);
 
 function sameJson(a, b) {

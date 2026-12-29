@@ -62,6 +62,38 @@ test('chats of one session share a numbered list, and only that one', async (t) 
   assert.equal((await items.others('branch')).length, 0);
 });
 
+test('moved chats bring their items; shared ones are copied, and moving back undoes it', async (t) => {
+  const { library, names } = setup(t);
+  const where = { a: 'A', a1: 'A', b: 'B' };
+  const items = new ContextItems(library, async (id) => where[id]);
+  await items.save('a', { title: 'Size', text: '42' });
+  await items.save('a', { title: 'Taste', text: 'lace' });
+  await items.save('a1', { title: 'Own', text: 'x' });
+  await items.use('a1', [1]);
+  await items.save('b', { title: 'Rent', text: '9' });
+  const before = names().sort();
+  const move = async (from, to, ...ids) => { for (const id of ids) where[id] = to; await items.transfer(ids, from, to); };
+
+  await move('A', 'B', 'a1');
+  assert.deepEqual(shown(await items.list('a1')), ['#3 Own: x', '#4 Size: 42'], '#1 was taken there');
+  assert.deepEqual(shown(await items.list('a')), ['#1 Size: 42', '#2 Taste: lace']);
+  assert.deepEqual(shown(await items.list('b')), ['#1 Rent: 9']);
+  await move('B', 'A', 'a1');
+  assert.deepEqual(shown(await items.list('a1')), ['#1 Size: 42', '#3 Own: x'], 'the old numbers are back');
+  assert.deepEqual(names().sort(), before, 'and no copy stays behind');
+
+  await move('A', 'B', 'a1');
+  const copy = (await items.list('a1')).find((i) => i.title === 'Size');
+  await items.save('a1', { id: copy.id, title: 'Size', text: '43' });
+  assert.deepEqual(shown(await items.list('a'))[0], '#1 Size: 42', 'the two are independent now');
+  await move('B', 'A', 'a1');
+  assert.deepEqual(shown(await items.session('A')), ['#1 Size: 42', '#2 Taste: lace', '#3 Own: x', '#4 Size: 43'], 'different versions are both kept');
+
+  await move('A', 'B', 'a', 'a1');
+  assert.equal((await items.session('A')).length, 0);
+  assert.equal((await items.session('B')).length, 5);
+});
+
 test('two computers that used the same number agree on new ones', async (t) => {
   const one = setup(t); const two = setup(t);
   await one.items.save('a', { title: 'From one', text: '1' });

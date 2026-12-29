@@ -394,11 +394,55 @@ const listed = async (id) => (await attempt(() => call('chats')))?.find((c) => c
 const chatActions = (chat) => [
   ['Open context', () => app.openContext(chat.id, chat.title)],
   ['New branch', () => branch(chat.id)],
-  ...(!chat.branch ? [] : [chat.finished ? ['Reopen', () => attempt(() => call('reopenChat', chat.id))] : ['Finish', () => runOn(chat.id, 'finishChat')]]),
+  ...(!chat.parent ? [] : [chat.finished ? ['Reopen', () => attempt(() => call('reopenChat', chat.id))] : ['Finish', () => runOn(chat.id, 'finishChat')]]),
   ['Refresh now', () => runOn(chat.id, 'refreshChat')],
   ['Rename', () => renameChat(chat)],
+  ['Move to...', () => chooseParent(chat)],
   ['Delete', () => removeChat(chat.id)],
 ];
+
+/** Chats as [chat, depth, titles above it]: the session used last comes first, branches follow their parent in the order they were made. */
+function inTree(list) {
+  const rows = [];
+  const below = (c) => list.filter((x) => x.parent === c.id).sort((a, b) => String(a.created).localeCompare(String(b.created)));
+  const seen = new Set();
+  const latest = (c, path = []) => (path.includes(c) ? '' : [String(c.updated), ...below(c).map((x) => latest(x, [...path, c]))].sort().at(-1));
+  const add = (c, above) => {
+    if (seen.has(c)) return;
+    seen.add(c);
+    rows.push([c, above.length, above]);
+    for (const x of below(c)) add(x, [...above, c.title]);
+  };
+  const roots = list.filter((c) => !c.parent).map((c) => [latest(c), c]).sort((a, b) => b[0].localeCompare(a[0]));
+  for (const [, c] of roots) add(c, []);
+  for (const c of list) add(c, []);
+  return rows;
+}
+
+let moved = null; // Undo reverses the last move, so only that one offers it
+/** Put a chat, with its branches, under another chat, or on its own (parent null). */
+export async function moveChat(chat, parent) {
+  await attempt(async () => {
+    if (!(await call('moveChat', chat.id, parent?.id ?? null))) return;
+    moved?.remove();
+    moved = toast(parent ? `Moved "${chat.title}" under "${parent.title}".` : `"${chat.title}" is now its own session.`, false, ['Undo', undoMove]);
+  });
+}
+export const undoMove = () => attempt(async () => { await call('undoMove'); moved?.remove(); toast('Moved back'); });
+
+/** The same as dragging, for the keyboard. */
+function chooseParent(chat) {
+  palette(`Move "${chat.title}" under`, async (query) => {
+    const rows = inTree(await call('chats'));
+    const own = new Set([chat.id]);
+    for (const [c] of rows) if (own.has(c.parent)) own.add(c.id);
+    const fits = (title) => title.toLowerCase().includes(query.toLowerCase());
+    return [
+      ...(chat.parent && fits('Its own session') ? [['Its own session', () => moveChat(chat, null)]] : []),
+      ...rows.filter(([c]) => !own.has(c.id) && c.id !== chat.parent && fits(c.title)).map(([c, depth]) => [c.title, () => moveChat(chat, c), '', null, query ? 0 : depth]),
+    ];
+  });
+}
 
 /** The right-click menu of a chat, the same everywhere. */
 export async function chatMenu(id, x, y) {
@@ -464,10 +508,12 @@ export async function importFiles(files, folder) {
 export function showHistory() {
   palette('Search all your chats', async (query) => {
     const [list, hits] = await Promise.all([call('chats'), query.length > 1 ? call('searchChats', query) : []]);
-    const titles = list.filter((c) => c.title.toLowerCase().includes(query.toLowerCase())).map((c) => [
-      c.title, () => openChat(c.id), c.running ? 'running' : c.conflict ? 'conflict copy' : ago(c.updated), chatActions(c),
-    ]);
-    return [...titles.slice(0, 20), ...hits.map((hit) => [hit.text, () => openChat(hit.chat, hit.i), `${hit.title}, ${ago(hit.updated)}`])];
+    // Everything is shown as a tree. Matches of a search stand alone, with the chats above them named.
+    const titles = inTree(list).filter(([c]) => c.title.toLowerCase().includes(query.toLowerCase())).map(([c, depth, above]) => {
+      const when = c.running ? 'running' : c.conflict ? 'conflict copy' : c.finished ? 'finished' : ago(c.updated);
+      return [c.title, () => openChat(c.id), query && above.length ? `${above.join(' / ')}, ${when}` : when, chatActions(c), query ? 0 : depth];
+    });
+    return [...titles.slice(0, query ? 20 : 60), ...hits.map((hit) => [hit.text, () => openChat(hit.chat, hit.i), `${hit.title}, ${ago(hit.updated)}`])];
   });
 }
 
