@@ -14,6 +14,7 @@ import { baseId, ChatStore, Reminders } from './chats.js';
 import { ContextItems } from './context.js';
 import { DriveBackend, Google } from './google.js';
 import { extOf, Library, looksBinary, safeName } from './library.js';
+import { moved, NAME, OLD_ID, readOldKeys } from './rename.js';
 import { Secrets, Settings } from './settings.js';
 import { FolderBackend, SyncEngine } from './sync.js';
 import { Toolbox, TOOLS } from './tools.js';
@@ -25,7 +26,7 @@ const WIN = process.platform === 'win32';
 
 if (process.env.ASSISTTTANT_USER_DATA) app.setPath('userData', path.resolve(process.env.ASSISTTTANT_USER_DATA));
 if (process.platform === 'linux') app.commandLine.appendSwitch('enable-features', 'GlobalShortcutsPortal'); // global hotkey on Wayland
-app.setAppUserModelId('local.assisttant-cli.desktop');
+app.setAppUserModelId('local.assistttant-cli.desktop');
 if (!app.requestSingleInstanceLock()) app.exit();
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'library', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
@@ -278,9 +279,23 @@ async function applySettings(patch) {
   return publicSettings();
 }
 
+const autostartFile = (id) => path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'autostart', `${id}.desktop`);
+
+/** Versions before 0.7.1 registered themselves under the misspelled name. */
+function renameStartAtLogin() {
+  if (WIN) {
+    if (!moved.settings) return;
+    app.setLoginItemSettings({ openAtLogin: false, name: `local.${OLD_ID}.desktop` });
+  } else {
+    if (!fs.existsSync(autostartFile(OLD_ID))) return;
+    fs.rmSync(autostartFile(OLD_ID));
+  }
+  if (settings.get('startAtLogin')) setStartAtLogin(true);
+}
+
 function setStartAtLogin(on) {
   if (WIN) { app.setLoginItemSettings({ openAtLogin: on }); return; }
-  const file = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'autostart', 'assisttant-cli.desktop');
+  const file = autostartFile('assistttant-cli');
   if (!on) { fs.rmSync(file, { force: true }); return; }
   const exec = process.env.APPIMAGE || process.execPath;
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -625,10 +640,16 @@ app.whenReady().then(async () => {
     encrypt: (s) => safeStorage.encryptStringAsync(s),
     decrypt: async (b) => (await safeStorage.decryptStringAsync(b)).result,
   }).load();
+  if (process.platform === 'linux' && secrets.persistent && Object.keys(secrets.unreadable).length) {
+    const plain = await readOldKeys(secrets.unreadable, app.isPackaged ? [] : [ROOT]);
+    for (const [key, value] of Object.entries(plain)) secrets.set(key, value);
+    await secrets.flush();
+  }
+  if (!process.env.ASSISTTTANT_USER_DATA) renameStartAtLogin();
   try {
     library = new Library(settings.get('libraryPath'), path.join(data, 'history'));
   } catch (err) {
-    const fallback = path.join(os.homedir(), 'Assisttant CLI');
+    const fallback = path.join(os.homedir(), NAME);
     dialog.showErrorBox('Library folder is not available', `${settings.get('libraryPath')}\n${err.message}\n\nUsing ${fallback} for now. Your setting is unchanged.`);
     library = new Library(fallback, path.join(data, 'history'));
   }

@@ -1,13 +1,13 @@
 {
-  "name": "assisttant-cli",
-  "productName": "Assisttant CLI",
-  "version": "0.7.0",
+  "name": "assistttant-cli",
+  "productName": "Assistttant CLI",
+  "version": "0.7.1",
   "description": "Personal desktop assistant that runs on your Claude plan through Claude Code",
   "author": "Assistttant",
   "license": "UNLICENSED",
   "private": true,
   "type": "module",
-  "main": "src/main/main.js",
+  "main": "src/main/start.js",
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.js",
@@ -18,8 +18,8 @@
     "dist:linux": "electron-builder --linux rpm AppImage"
   },
   "build": {
-    "appId": "local.assisttant-cli.desktop",
-    "productName": "Assisttant CLI",
+    "appId": "local.assistttant-cli.desktop",
+    "productName": "Assistttant CLI",
     "files": [
       "src/**/*",
       "build/icon.png",
@@ -30,6 +30,7 @@
       "icon": "build/icon.png"
     },
     "nsis": {
+      "guid": "d14e82bd-fc97-56f8-8beb-b5e7eb710734",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "shortcutName": "Assistttant CLI",
@@ -49,6 +50,12 @@
           "Name": "Assistttant CLI"
         }
       }
+    },
+    "rpm": {
+      "fpm": [
+        "--replaces",
+        "assisttant-cli < 0.7.1"
+      ]
     }
   },
   "dependencies": {
@@ -62,5 +69,5 @@
     "electron-builder": "^26.18.0",
     "typescript": "^7.1.2"
   },
-  "homepage": "https://github.com/alpisos/assisttant_cli"
+  "homepage": "https://github.com/alpisos/assistttant_cli"
 }

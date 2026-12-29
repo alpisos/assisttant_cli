@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { NAME } from './rename.js';
 
 export const DEFAULTS = {
-  libraryPath: path.join(os.homedir(), 'Assisttant CLI'),
+  libraryPath: path.join(os.homedir(), NAME),
   deviceName: os.hostname(),
   model: 'claude-opus-5-6',
   claudePath: '', // empty: find Claude Code automatically
@@ -74,6 +75,7 @@ export class Secrets {
   #plain = {};
   #stored = {}; // ciphertext, kept even when it cannot be read right now
   #writing = Promise.resolve();
+  unreadable = {};
   constructor(dir, crypto) {
     this.#file = path.join(dir, 'secrets.json');
     this.#crypto = crypto;
@@ -86,7 +88,7 @@ export class Secrets {
     for (const [key, value] of Object.entries(this.#stored)) {
       try {
         this.#plain[key] = await this.#crypto.decrypt(Buffer.from(value, 'base64'));
-      } catch { /* keychain locked or from another account: leave the stored value alone */ }
+      } catch { this.unreadable[key] = value; /* keychain locked, another account or the app's old name: leave the stored value alone */ }
     }
     return this;
   }

@@ -12,7 +12,7 @@ const image = (seed, media_type = 'image/png') => ({ type: 'image', source: { ty
 const nameOf = (seed, ext = 'png') => `${createHash('sha256').update(bytes(seed)).digest('hex')}.${ext}`;
 
 function setup(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'assisttant-cli-chats-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'assistttant-cli-chats-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const library = new Library(path.join(dir, 'lib'), path.join(dir, 'history'));
   const chats = new ChatStore(library);

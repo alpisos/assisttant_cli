@@ -32,18 +32,18 @@ There are no ready-made downloads yet, so you build the app yourself. The build 
 
 ```bash
 sudo dnf install git nodejs npm rpm-build libxcrypt-compat
-git clone https://github.com/alpisos/assisttant_cli.git
-cd assisttant_cli
+git clone https://github.com/alpisos/assistttant_cli.git
+cd assistttant_cli
 npm install
 npx electron-builder --linux rpm
-sudo dnf install ./dist/assisttant-cli-*.rpm
+sudo dnf install ./dist/assistttant-cli-*.rpm
 ```
 
 **On Windows:** install [Git](https://git-scm.com/downloads) and [Node.js](https://nodejs.org), then run this in a terminal and open the installer it puts in the `dist` folder:
 
 ```
-git clone https://github.com/alpisos/assisttant_cli.git
-cd assisttant_cli
+git clone https://github.com/alpisos/assistttant_cli.git
+cd assistttant_cli
 npm install
 npm run dist:win
 ```
@@ -85,7 +85,7 @@ New versions are developed and tested on Fedora. The Windows version of the late
 - **Auto-refresh** (on by default): a chat that reaches about 120,000 tokens continues in a fresh Claude conversation with Memory.md, its context items, a short handoff note and the latest messages. Nothing is deleted, and the assistant can search the older messages.
 - **Deleted chats can be restored for 30 days.** They stay in their file, marked as deleted, and are then removed on every computer.
 - **Pictures in chats** are separate files in `.assistttant/pictures`, named after their content, so each is stored and synced once.
-- **The internal name keeps an old spelling** (`productName` in `package.json`, "Assisttant CLI"). The settings folder and the key that protects saved sign-ins depend on it.
+- **The name was corrected in 0.7.1.** Older versions wrote "Assisttant" in folder and package names. The new version replaces the old one and moves its settings, library and saved sign-ins at the first start (`src/main/rename.js`).
 
 ## Development
 
@@ -105,6 +105,7 @@ npm run typecheck
 | `src/main/context.js` | Context items |
 | `src/main/sync.js`, `google.js` | Sync engine, Google sign-in and Drive |
 | `src/main/browser.js` | The web tab |
+| `src/main/start.js`, `rename.js` | First start after the name was corrected, then the app itself |
 | `src/main/main.js` | Window, storage, the calls the interface may make |
 | `src/renderer/` | The interface |
 | `test/fake-claude.mjs` | A scripted stand-in for `claude -p`, used by the tests |

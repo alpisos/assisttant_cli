@@ -15,7 +15,7 @@ const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-claud
 
 /** script: a list of turns, each a list of fake-claude steps. */
 async function setup(t, script, { permissions = 'ask', onEvent = () => {}, device = 'pc' } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'assisttant-cli-agent-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'assistttant-cli-agent-'));
   const library = new Library(path.join(dir, 'lib'), path.join(dir, 'history'));
   const files = { script: path.join(dir, 'script.json'), log: path.join(dir, 'log.jsonl'), sessions: path.join(dir, 'sessions.txt') };
   fs.writeFileSync(files.script, JSON.stringify(script));

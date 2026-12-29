@@ -7,7 +7,7 @@ import { ContextItems, describeItem } from '../src/main/context.js';
 import { Library } from '../src/main/library.js';
 
 function setup(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'assisttant-cli-context-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'assistttant-cli-context-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const library = new Library(path.join(dir, 'lib'), path.join(dir, 'history'));
   return { library, items: new ContextItems(library), names: () => fs.readdirSync(path.join(library.root, '.assistttant/context')) };
