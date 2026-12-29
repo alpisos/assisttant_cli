@@ -62,5 +62,5 @@
     "electron-builder": "^26.18.0",
     "typescript": "^7.1.2"
   },
-  "homepage": "https://github.com/alpisos/assistttant"
+  "homepage": "https://github.com/alpisos/assisttant_cli"
 }
